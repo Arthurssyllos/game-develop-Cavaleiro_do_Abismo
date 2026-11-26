@@ -1,6 +1,106 @@
+const BGM_TRACK_URL =
+  '/assets/aistudio/YTDown.com_YouTube_Media_ze0Rk-m0w2A_Hollow-Knight-OST-Sealed-Vessel_009_vbr_55a277d2.mp3';
+const BGM_VOLUME_ACTIVE = 0.38;
+const BGM_VOLUME_DUCKED = 0.18;
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private musicEnabled = true;
+  private musicDucked = true;
+  private bgm: HTMLAudioElement | null = null;
+  private bgmFadeRaf: number | null = null;
+
+  private ensureBgm(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.bgm) {
+      const audio = new Audio(BGM_TRACK_URL);
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.volume = 0;
+      this.bgm = audio;
+    }
+    return this.bgm;
+  }
+
+  private getTargetBgmVolume(): number {
+    if (this.muted || !this.musicEnabled) return 0;
+    return this.musicDucked ? BGM_VOLUME_DUCKED : BGM_VOLUME_ACTIVE;
+  }
+
+  private fadeBgmTo(targetVolume: number, durationMs = 360) {
+    const bgm = this.bgm;
+    if (!bgm || typeof window === 'undefined') return;
+    if (this.bgmFadeRaf !== null) {
+      window.cancelAnimationFrame(this.bgmFadeRaf);
+      this.bgmFadeRaf = null;
+    }
+    const startVolume = bgm.volume;
+    const clampedTarget = Math.max(0, Math.min(1, targetVolume));
+    if (Math.abs(clampedTarget - startVolume) < 0.005 || durationMs <= 0) {
+      bgm.volume = clampedTarget;
+      if (clampedTarget === 0 && (this.muted || !this.musicEnabled)) {
+        bgm.pause();
+      }
+      return;
+    }
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 2);
+      bgm.volume = Math.max(0, Math.min(1, startVolume + (clampedTarget - startVolume) * eased));
+      if (t < 1) {
+        this.bgmFadeRaf = window.requestAnimationFrame(step);
+      } else {
+        this.bgmFadeRaf = null;
+        if (clampedTarget === 0 && (this.muted || !this.musicEnabled)) {
+          bgm.pause();
+        }
+      }
+    };
+    this.bgmFadeRaf = window.requestAnimationFrame(step);
+  }
+
+  public unlockMusic() {
+    if (this.muted || !this.musicEnabled) return;
+    const bgm = this.ensureBgm();
+    if (!bgm) return;
+    if (bgm.paused) {
+      bgm
+        .play()
+        .then(() => {
+          this.fadeBgmTo(this.getTargetBgmVolume(), 450);
+        })
+        .catch(() => {
+          // Browser blocked autoplay before user gesture; will retry on next interaction.
+        });
+    } else {
+      this.fadeBgmTo(this.getTargetBgmVolume(), 300);
+    }
+  }
+
+  public setMusicEnabled(enabled: boolean) {
+    this.musicEnabled = enabled;
+    const bgm = this.ensureBgm();
+    if (!bgm) return;
+    if (!enabled || this.muted) {
+      this.fadeBgmTo(0, 220);
+    } else {
+      this.unlockMusic();
+    }
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.musicEnabled;
+  }
+
+  public setMusicDucked(ducked: boolean) {
+    if (this.musicDucked === ducked) return;
+    this.musicDucked = ducked;
+    if (this.bgm && !this.bgm.paused && !this.muted && this.musicEnabled) {
+      this.fadeBgmTo(this.getTargetBgmVolume(), 380);
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -18,6 +118,13 @@ class SoundEngine {
 
   public setMuted(muted: boolean) {
     this.muted = muted;
+    if (this.bgm) {
+      if (muted) {
+        this.fadeBgmTo(0, 180);
+      } else if (this.musicEnabled) {
+        this.unlockMusic();
+      }
+    }
   }
 
   public isMuted(): boolean {

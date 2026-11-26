@@ -17,6 +17,7 @@ export type TouchControlsMode = 'auto' | 'on' | 'off';
 
 export interface GameSettings {
   muted: boolean;
+  musicEnabled: boolean;
   screenShake: boolean;
   scanlines: boolean;
   beginnerTips: boolean;

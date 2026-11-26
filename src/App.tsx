@@ -141,6 +141,7 @@ const CHARMS: Array<{ id: CharmId; name: string; bonus: string; desc: string }> 
 const BEGINNER_TIPS_KEY = 'cavaleiro_abismo_dicas_iniciante_v1';
 const GAMEPAD_SETTING_KEY = 'cavaleiro_abismo_gamepad_v1';
 const TOUCH_CONTROLS_KEY = 'cavaleiro_abismo_touch_v1';
+const MUSIC_SETTING_KEY = 'cavaleiro_abismo_musica_v1';
 
 function loadBeginnerTipsSetting(hasClearedBoss: boolean): boolean {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -201,6 +202,27 @@ function saveTouchControlsSetting(mode: TouchControlsMode): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     window.localStorage.setItem(TOUCH_CONTROLS_KEY, mode);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function loadMusicSetting(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    const saved = window.localStorage.getItem(MUSIC_SETTING_KEY);
+    if (saved === 'false') return false;
+    if (saved === 'true') return true;
+  } catch {
+    // Ignore storage access errors
+  }
+  return true;
+}
+
+function saveMusicSetting(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(MUSIC_SETTING_KEY, enabled ? 'true' : 'false');
   } catch {
     // Ignore storage access errors
   }
@@ -465,6 +487,7 @@ export default function App() {
 
   const [settings, setSettings] = useState<GameSettings>(() => ({
     muted: false,
+    musicEnabled: loadMusicSetting(),
     screenShake: true,
     scanlines: false,
     beginnerTips: loadBeginnerTipsSetting(
@@ -577,6 +600,7 @@ export default function App() {
 
   const startGame = useCallback(
     (overrideConfig?: RunConfig) => {
+      sound.unlockMusic();
       sound.playMenuConfirm();
       edgePressRef.current = { jump: false, attack: false, dash: false, cast: false };
       setIsNewSurvivalRecord(false);
@@ -650,6 +674,16 @@ export default function App() {
       sound.setMuted(nextMuted);
       if (!nextMuted) sound.playMenuMove();
       return { ...prev, muted: nextMuted };
+    });
+  }, []);
+
+  const toggleMusic = useCallback(() => {
+    sound.playMenuMove();
+    setSettings((prev) => {
+      const next = !prev.musicEnabled;
+      saveMusicSetting(next);
+      sound.setMusicEnabled(next);
+      return { ...prev, musicEnabled: next };
     });
   }, []);
 
@@ -795,9 +829,21 @@ export default function App() {
   const connectedGamepadIdRef = useRef<string | null>(connectedGamepad?.id ?? null);
 
   useEffect(() => {
+    sound.setMusicEnabled(settings.musicEnabled);
+  }, [settings.musicEnabled]);
+
+  useEffect(() => {
+    sound.setMusicDucked(phase !== 'PLAYING');
+  }, [phase]);
+
+  useEffect(() => {
     const syncTouch = () => setIsTouchDevice(detectTouchViewport());
+    const unlockAudio = () => {
+      sound.unlockMusic();
+    };
     const onPointerDown = (e: PointerEvent) => {
       if (e.pointerType === 'touch') setIsTouchDevice(true);
+      sound.unlockMusic();
     };
     const onGamepadChange = () => {
       const pad = getFirstConnectedGamepad();
@@ -818,11 +864,13 @@ export default function App() {
     };
     window.addEventListener('resize', syncTouch);
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
     window.addEventListener('gamepadconnected', onGamepadChange);
     window.addEventListener('gamepaddisconnected', onGamepadChange);
     return () => {
       window.removeEventListener('resize', syncTouch);
       window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', unlockAudio);
       window.removeEventListener('gamepadconnected', onGamepadChange);
       window.removeEventListener('gamepaddisconnected', onGamepadChange);
     };
@@ -870,7 +918,16 @@ export default function App() {
 
       const currentPhase = engine.getPhase();
       if (gpResult?.connected) {
-        const { menuActions, pausePressed } = gpResult;
+        const { menuActions, pausePressed, gameplayInput } = gpResult;
+        if (
+          menuActions.confirm ||
+          menuActions.back ||
+          pausePressed ||
+          gameplayInput.jumpPressed ||
+          gameplayInput.attackPressed
+        ) {
+          sound.unlockMusic();
+        }
         if (currentPhase === 'TITLE_MENU') {
           const curView = menuViewRef.current;
           const items = mainMenuItemsRef.current;
@@ -1509,6 +1566,14 @@ export default function App() {
                       className="hover:text-white transition-colors cursor-pointer"
                     >
                       Som: {settings.muted ? 'Mudo' : 'Ligado'}
+                    </button>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={toggleMusic}
+                      className="hover:text-white transition-colors cursor-pointer"
+                    >
+                      Música: {settings.musicEnabled ? 'Lig.' : 'Desl.'}
                     </button>
                     <span aria-hidden="true">·</span>
                     <button
@@ -2596,10 +2661,26 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={toggleMusic}
+                    className="w-full flex items-center justify-between gap-3 px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
+                  >
+                    <div className="text-left">
+                      <div className="text-slate-100 font-medium">Música de Fundo</div>
+                      <div className="text-[11px] text-slate-400">
+                        Trilha sonora orquestral contínua na arena
+                      </div>
+                    </div>
+                    <span className={settings.musicEnabled ? 'text-sky-200' : 'text-slate-400'}>
+                      {settings.musicEnabled ? 'Ativada' : 'Desativada'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={toggleMute}
                     className="w-full flex items-center justify-between px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
                   >
-                    <span className="text-slate-100 font-medium">Efeitos Sonoros</span>
+                    <span className="text-slate-100 font-medium">Áudio Geral (Som e Música)</span>
                     <span className={settings.muted ? 'text-slate-400' : 'text-sky-200'}>
                       {settings.muted ? 'Silenciado' : 'Ativado'}
                     </span>
