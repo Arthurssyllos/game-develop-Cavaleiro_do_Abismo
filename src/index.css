@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2e3d5c #070b14;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #070b14;
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #2e3d5c;
+    border-radius: 9999px;
+    border: 1.5px solid #070b14;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #4e6896;
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: #070b14;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: #05070d;
+    color: #e8eef5;
+    overflow: hidden;
+    user-select: none;
+  }
+}
+
+.font-display {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.pixel-canvas {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-crisp-edges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+@keyframes charm-breathe {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.05);
+    opacity: 1;
+  }
+}
+
+.charm-breathe {
+  animation: charm-breathe 3.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.charm-breathe-active {
+  animation: charm-breathe 2.6s ease-in-out infinite;
+  filter: drop-shadow(0 0 8px rgba(125, 211, 252, 0.38));
+  will-change: transform, opacity;
+}
+
+@keyframes wave-banner-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scaleX(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1);
+  }
+}
+
+.wave-banner-enter {
+  animation: wave-banner-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes soul-wave-drift {
+  0%,
+  100% {
+    transform: translateX(-18%) scaleY(1);
+  }
+  50% {
+    transform: translateX(0%) scaleY(1.25);
+  }
+}
+
+.soul-liquid-crest {
+  animation: soul-wave-drift 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes soul-surge-ring {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.soul-surge-ring {
+  animation: soul-surge-ring 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes soul-orb-pop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.soul-orb-pop {
+  animation: soul-orb-pop 320ms ease-out;
+}
+
+@keyframes mask-heal-pop {
+  0% {
+    transform: scale(0.82);
+    filter: brightness(1.8) drop-shadow(0 0 6px #bae6fd);
+  }
+  50% {
+    transform: scale(1.22);
+    filter: brightness(1.5) drop-shadow(0 0 8px #ffffff);
+  }
+  100% {
+    transform: scale(1);
+    filter: none;
+  }
+}
+
+.mask-heal-pop {
+  animation: mask-heal-pop 420ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .charm-breathe,
+  .charm-breathe-active,
+  .wave-banner-enter,
+  .soul-liquid-crest,
+  .soul-surge-ring,
+  .soul-orb-pop,
+  .mask-heal-pop {
+    animation: none;
+  }
+}

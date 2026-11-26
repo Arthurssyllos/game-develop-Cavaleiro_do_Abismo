@@ -1,0 +1,6 @@
+{
+  "name": "Cavaleiro do Abismo",
+  "description": "Um jogo de ação e plataforma estilo Hollow Knight em pixel art em uma única tela.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
