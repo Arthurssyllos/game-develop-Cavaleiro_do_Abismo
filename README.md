@@ -10,7 +10,7 @@
 ### Explore • Lute • Sobreviva
 
 <!-- Atualize o link abaixo com o endereço público do deploy -->
-[🎮 **JOGAR ONLINE**](https://SEU-LINK-VERCEL.vercel.app)
+[🎮 **JOGAR ONLINE**](https://game-develop-cavaleiro-do-abismo.vercel.app)
 
 </div>
 
