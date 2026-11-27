@@ -33,16 +33,16 @@ Enfrente criaturas, atravesse arenas perigosas, domine habilidades, mantenha com
 <img src="screenshots/combate.png" width="100%" alt="Gameplay do Cavaleiro do Abismo"/>
 
 ### Combate
-<img src="screenshots/combo-quebrado.png" width="100%" alt="Combate no Cavaleiro do Abismo"/>
+<img src="screenshots/gameplay-combo.png" width="100%" alt="Combate no Cavaleiro do Abismo"/>
 
-### Combo
-<img src="screenshots/combo-quebrado.png" width="100%" alt="Gameplay com combo"/>
+### Dash
+<img src="screenshots/combo-quebrado.png" width="100%" alt="Dash do personagem"/>
 
 ### Combo quebrado
-<img src="screenshots/gameplay-combo.png" width="100%" alt="Combo quebrado"/>
+<img src="screenshots/combo-quebrado.png" width="100%" alt="Combo quebrado"/>
 
 ### Onda purificada
-<img src="screenshots/gameplay-extra.png" width="100%" alt="Onda purificada"/>
+<img src="screenshots/onda-purificada.png" width="100%" alt="Onda purificada"/>
 
 </div>
 
