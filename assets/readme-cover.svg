@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="600" viewBox="0 0 1600 600">
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#050914"/><stop offset=".52" stop-color="#101e3b"/><stop offset="1" stop-color="#02050d"/></linearGradient>
+ <radialGradient id="glow"><stop stop-color="#3c94c9" stop-opacity=".45"/><stop offset="1" stop-color="#3c94c9" stop-opacity="0"/></radialGradient>
+ <linearGradient id="text" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#a7c9e7"/></linearGradient>
+</defs>
+<rect width="1600" height="600" fill="url(#bg)"/><rect x="600" y="20" width="400" height="450" fill="url(#glow)"/>
+<!-- distant architecture -->
+<g fill="#101b32" stroke="#283b60" stroke-width="5" opacity=".85"><path d="M0 480V150L95 150V80L180 80V480H0 M220 480V120H330V70H450V480H220 M1150 480V90H1280V40H1400V480H1150 M1450 480V170H1550V110H1600V480Z"/><path d="M75 330V205Q75 100 150 100Q225 100 225 205V330 M290 330V190Q290 80 390 80Q490 80 490 190V330 M1180 330V190Q1180 80 1280 80Q1380 80 1380 190V330" fill="#071020"/></g>
+<!-- platforms and chains -->
+<g stroke="#334b78" stroke-width="6" fill="#192544"><path d="M0 525H410L450 565H0Z M590 565H980L1010 600H570Z M1180 525H1600V565H1200Z"/></g>
+<g stroke="#213252" stroke-width="4" opacity=".8"><path d="M540 0V190 M560 0V150 M1050 0V210 M1070 0V140 M250 0V90 M1320 0V90"/></g>
+<g fill="#0c1528" stroke="#263858" stroke-width="4"><path d="M650 410V190Q650 85 800 85Q950 85 950 190V410Z"/><path d="M710 410V215Q710 145 800 145Q890 145 890 215V410Z" fill="#08101f"/></g>
+<g fill="#5bc9ff"><rect x="795" y="174" width="10" height="32"/><rect x="786" y="185" width="28" height="10"/></g>
+<!-- particles -->
+<g fill="#5dcfff" opacity=".55"><rect x="310" y="80" width="5" height="5"/><rect x="480" y="240" width="6" height="6"/><rect x="1100" y="90" width="4" height="4"/><rect x="1280" y="400" width="7" height="7"/><rect x="930" y="70" width="4" height="4"/><rect x="1020" y="300" width="6" height="6"/></g>
+<!-- knight pixel silhouette -->
+<g transform="translate(210 355)" fill="#e5f4ff" stroke="#a9d8f4" stroke-width="4"><rect x="32" y="0" width="42" height="44"/><rect x="22" y="-15" width="14" height="20"/><rect x="70" y="-15" width="14" height="20"/><rect x="27" y="15" width="12" height="12" fill="#07111f"/><rect x="62" y="15" width="12" height="12" fill="#07111f"/><path d="M26 48H80L105 130H5Z" fill="#101b32"/><path d="M20 125L0 170H25L50 135L80 170H105L85 125" fill="#0b1222"/><path d="M80 60L145 100L138 110L74 80" fill="#d9efff"/><rect x="125" y="95" width="25" height="6" fill="#d9efff"/></g>
+<!-- title -->
+<g text-anchor="middle" font-family="Georgia, 'Times New Roman', serif">
+ <text x="940" y="255" fill="url(#text)" font-size="88" font-weight="bold" letter-spacing="5">CAVALEIRO DO</text>
+ <text x="940" y="355" fill="url(#text)" font-size="104" font-weight="bold" letter-spacing="7">ABISMO</text>
+ <path d="M620 385H1260" stroke="#7dcfff" stroke-width="3"/><path d="M920 378L940 390L960 378" fill="none" stroke="#7dcfff" stroke-width="3"/>
+ <text x="940" y="435" fill="#a8c8e5" font-size="32" letter-spacing="8">EXPLORE • LUTE • SOBREVIVA</text>
+</g>
+<g fill="#6ed8ff" opacity=".8"><rect x="180" y="525" width="10" height="10"/><rect x="1400" y="465" width="10" height="10"/><rect x="900" y="520" width="5" height="5"/></g>
+<rect x="8" y="8" width="1584" height="584" fill="none" stroke="#32466c" stroke-width="4"/>
+</svg>
