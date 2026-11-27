@@ -24,23 +24,30 @@ Enfrente criaturas, atravesse arenas perigosas, domine habilidades, mantenha com
 
 ## 📸 Screenshots
 
-<!-- As imagens podem ser adicionadas posteriormente na pasta screenshots/ -->
-<!-- Exemplo: <img src="screenshots/menu.png" width="100%" alt="Menu do jogo"/> -->
-
-<details>
-<summary><strong>Ver screenshots</strong></summary>
-
-Adicione suas imagens à pasta `screenshots/` do repositório e descomente/substitua os exemplos abaixo:
-
-<!--
 <div align="center">
-<img src="screenshots/menu.png" width="100%" alt="Menu principal"/>
-<img src="screenshots/gameplay.png" width="100%" alt="Gameplay"/>
-<img src="screenshots/combate.png" width="100%" alt="Combate"/>
-</div>
--->
 
-</details>
+### Menu principal
+<img src="screenshots/menu.png" width="100%" alt="Menu principal do Cavaleiro do Abismo"/>
+
+### Gameplay
+<img src="screenshots/gameplay.png" width="100%" alt="Gameplay do Cavaleiro do Abismo"/>
+
+### Combate
+<img src="screenshots/combate.png" width="100%" alt="Combate contra inimigos"/>
+
+### Combos
+<img src="screenshots/gameplay-combo.png" width="100%" alt="Gameplay com combo"/>
+
+### Combo quebrado
+<img src="screenshots/combo-quebrado.png" width="100%" alt="Combo quebrado"/>
+
+### Onda purificada
+<img src="screenshots/onda-purificada.png" width="100%" alt="Onda purificada"/>
+
+### Gameplay adicional
+<img src="screenshots/gameplay-extra.png" width="100%" alt="Gameplay adicional"/>
+
+</div>
 
 ## 🎮 Modos de jogo
 
