@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme-cover.svg" alt="Cavaleiro do Abismo" width="100%"/>
+<img src="assets/readme-cover.jpg" alt="Cavaleiro do Abismo" width="100%"/>
 
 [![GitHub Repository](https://img.shields.io/badge/GitHub-Reposit%C3%B3rio-181717?style=for-the-badge&logo=github)](https://github.com/Arthurssyllos/game-develop-Cavaleiro_do_Abismo)
 [![TypeScript](https://img.shields.io/badge/TypeScript-98.7%25-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
