@@ -33,10 +33,10 @@ Enfrente criaturas, atravesse arenas perigosas, domine habilidades, mantenha com
 <img src="screenshots/combate.png" width="100%" alt="Gameplay do Cavaleiro do Abismo"/>
 
 ### Combate
-<img src="screenshots/gameplay-combo.png" width="100%" alt="Combate no Cavaleiro do Abismo"/>
+<img src="screenshots/gameplay-extra.png" width="100%" alt="Combate no Cavaleiro do Abismo"/>
 
 ### Dash
-<img src="screenshots/combo-quebrado.png" width="100%" alt="Dash do personagem"/>
+<img src="screenshots/gameplay-combo.png" width="100%" alt="Dash do personagem"/>
 
 ### Combo quebrado
 <img src="screenshots/combo-quebrado.png" width="100%" alt="Combo quebrado"/>
