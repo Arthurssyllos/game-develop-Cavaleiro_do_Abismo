@@ -36,10 +36,10 @@ Enfrente criaturas, atravesse arenas perigosas, domine habilidades, mantenha com
 <img src="screenshots/gameplay-extra.png" width="100%" alt="Combate no Cavaleiro do Abismo"/>
 
 ### Dash
-<img src="screenshots/gameplay-combo.png" width="100%" alt="Dash do personagem"/>
+<img src="screenshots/combo-quebrado.png" width="100%" alt="Combo quebrado"/>
 
 ### Combo quebrado
-<img src="screenshots/combo-quebrado.png" width="100%" alt="Combo quebrado"/>
+<img src="screenshots/gameplay-combo.png" width="100%" alt="Dash do personagem"/>
 
 ### Onda purificada
 <img src="screenshots/onda-purificada.png" width="100%" alt="Onda purificada"/>
