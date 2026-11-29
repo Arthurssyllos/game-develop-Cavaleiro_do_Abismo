@@ -160,6 +160,105 @@
   animation: mask-heal-pop 420ms ease-out;
 }
 
+@keyframes mask-damage-flash {
+  0% {
+    transform: scale(1.28) translateY(-2px);
+    filter: brightness(1.9) drop-shadow(0 0 10px rgba(248, 113, 113, 0.95));
+  }
+  30% {
+    transform: scale(0.92) translateX(-2px);
+    filter: brightness(1.5) drop-shadow(0 0 8px rgba(251, 146, 60, 0.9));
+  }
+  65% {
+    transform: scale(1.06) translateX(2px);
+    filter: drop-shadow(0 0 6px rgba(248, 113, 113, 0.6));
+  }
+  100% {
+    transform: scale(1) translateX(0);
+    filter: none;
+  }
+}
+
+.mask-damage-flash {
+  animation: mask-damage-flash 500ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, filter;
+}
+
+@keyframes mask-damage-pulse {
+  0% {
+    transform: translateX(-2px) scale(1.08);
+    filter: drop-shadow(0 0 7px rgba(248, 113, 113, 0.85));
+  }
+  35% {
+    transform: translateX(2px) scale(0.95);
+    filter: drop-shadow(0 0 5px rgba(251, 146, 60, 0.7));
+  }
+  70% {
+    transform: translateX(-1px) scale(1.03);
+    filter: drop-shadow(0 0 4px rgba(248, 113, 113, 0.4));
+  }
+  100% {
+    transform: translateX(0) scale(1);
+    filter: none;
+  }
+}
+
+.mask-damage-pulse {
+  animation: mask-damage-pulse 440ms ease-out;
+  will-change: transform, filter;
+}
+
+@keyframes combo-broken-shake {
+  0% {
+    opacity: 0;
+    transform: scale(1.38) translate3d(0, 4px, 0);
+    filter: brightness(1.5) drop-shadow(0 0 22px rgba(239, 68, 68, 0.95));
+  }
+  8% {
+    opacity: 1;
+    transform: scale(1.12) translate3d(-8px, -2px, 0) rotate(-2deg);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(1.06) translate3d(8px, 2px, 0) rotate(2deg);
+  }
+  24% {
+    opacity: 1;
+    transform: scale(1.04) translate3d(-6px, 2px, 0) rotate(-1.5deg);
+  }
+  32% {
+    opacity: 1;
+    transform: scale(1.02) translate3d(6px, -2px, 0) rotate(1.5deg);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1) translate3d(-4px, 1px, 0) rotate(-0.8deg);
+  }
+  48% {
+    opacity: 1;
+    transform: scale(1) translate3d(3px, -1px, 0) rotate(0.6deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0) rotate(0deg);
+    filter: drop-shadow(0 0 14px rgba(239, 68, 68, 0.85));
+  }
+  75% {
+    opacity: 0.95;
+    transform: scale(1) translate3d(0, -2px, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.95) translate3d(0, -10px, 0);
+    filter: drop-shadow(0 0 4px rgba(239, 68, 68, 0.2));
+  }
+}
+
+.combo-broken-shake {
+  animation: combo-broken-shake 1150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity, filter;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .charm-breathe,
   .charm-breathe-active,
@@ -167,7 +266,10 @@
   .soul-liquid-crest,
   .soul-surge-ring,
   .soul-orb-pop,
-  .mask-heal-pop {
+  .mask-heal-pop,
+  .mask-damage-flash,
+  .mask-damage-pulse,
+  .combo-broken-shake {
     animation: none;
   }
 }

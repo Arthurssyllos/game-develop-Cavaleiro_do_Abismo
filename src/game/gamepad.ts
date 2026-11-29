@@ -87,10 +87,10 @@ function readAxisDpad(pad: Gamepad): { up: boolean; down: boolean; left: boolean
   if (pad.mapping !== 'standard' && typeof pad.axes?.[9] === 'number') {
     const hat = pad.axes[9];
     if (hat >= -1.05 && hat <= 1.05) {
-      if (hat <= -0.75 || hat >= 0.85) up = true;
-      if (hat >= -0.65 && hat <= -0.15) right = true;
-      if (hat >= -0.1 && hat <= 0.4) down = true;
-      if (hat >= 0.45 && hat <= 0.9) left = true;
+      if (hat <= -0.65 || hat >= 0.8) up = true;
+      if (hat >= -0.8 && hat <= -0.05) right = true;
+      if (hat >= -0.25 && hat <= 0.5) down = true;
+      if (hat >= 0.35 && hat <= 1.05) left = true;
     }
   }
 

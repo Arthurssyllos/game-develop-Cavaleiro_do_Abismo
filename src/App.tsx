@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
+  Flame,
   Gamepad2,
   Pause,
-  Play,
-  RotateCcw,
   Smartphone,
   Volume2,
   VolumeX,
@@ -32,6 +31,14 @@ import {
   resetBestiaryStore,
   saveBestiaryStore,
 } from './game/bestiary';
+import {
+  CHARMS_CATALOG,
+  CharmDefinition,
+  UnlockedCharmsStore,
+  loadUnlockedCharms,
+  resetUnlockedCharms,
+  unlockStoryChapterCharmInStore,
+} from './game/charms';
 import { HollowArenaEngine } from './game/engine';
 import {
   ConnectedGamepadInfo,
@@ -40,14 +47,21 @@ import {
   formatGamepadLabel,
   getFirstConnectedGamepad,
 } from './game/gamepad';
+import { haptics, loadHapticsSetting } from './game/haptics';
 import {
   SurvivalRecordStore,
+  clearStoryCheckpoint,
+  loadStoryCheckpoint,
   loadSurvivalRecord,
+  saveStoryCheckpoint,
   saveSurvivalRecord,
 } from './game/records';
+import { ENEMY_GALLERY_POSES, GalleryNavAction, GalleryView } from './components/GalleryView';
 import { getSprites } from './game/sprites';
 import {
+  StoryCheckpoint,
   CharmId,
+  EnemyKind,
   GAME_HEIGHT,
   GAME_WIDTH,
   GameMode,
@@ -59,7 +73,15 @@ import {
   TouchControlsMode,
 } from './game/types';
 
-type MenuView = 'main' | 'mode' | 'charms' | 'achievements' | 'bestiary' | 'controls' | 'options';
+type MenuView =
+  | 'main'
+  | 'mode'
+  | 'charms'
+  | 'achievements'
+  | 'bestiary'
+  | 'gallery'
+  | 'controls'
+  | 'options';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'classic',
@@ -78,13 +100,23 @@ const INITIAL_HUD: HudSnapshot = {
   comboCount: 0,
   comboMultiplier: 1,
   comboTimeRemaining: 0,
+  comboBrokenSeq: 0,
+  comboBrokenMultiplier: 1,
   boss: null,
   bannerText: null,
   bannerId: 0,
   contextualTip: null,
+  storyInfo: null,
+  campfireInfo: null,
 };
 
 const MODES: Array<{ id: GameMode; name: string; summary: string; desc: string }> = [
+  {
+    id: 'story',
+    name: 'Modo História',
+    summary: '4 Capítulos · 4 Fases + Chefe cada · Fogueiras · Do Abismo à Superfície',
+    desc: 'Suba do Abismo até a Superfície através de 4 capítulos com cenários distintos, enigmas, chefes inéditos e fogueiras para trocar amuletos desbloqueados.',
+  },
   {
     id: 'classic',
     name: 'Clássico',
@@ -108,33 +140,6 @@ const MODES: Array<{ id: GameMode; name: string; summary: string; desc: string }
     name: 'Desafio de Sobrevivência Infinito',
     summary: 'Ondas Infinitas · Velocidade Crescente',
     desc: 'Enfrente ondas sucessivas que aumentam de velocidade a cada etapa até cair na arena.',
-  },
-];
-
-const CHARMS: Array<{ id: CharmId; name: string; bonus: string; desc: string }> = [
-  {
-    id: 'longnail',
-    name: 'Ferrão Longo',
-    bonus: '+Alcance do Golpe',
-    desc: 'Aumenta o alcance do arco do ferrão em todas as direções.',
-  },
-  {
-    id: 'soul_catcher',
-    name: 'Apanhador de Almas',
-    bonus: '+50% de Alma',
-    desc: 'Coleta mais Alma a cada golpe acertado em inimigos.',
-  },
-  {
-    id: 'dashmaster',
-    name: 'Mestre do Dash',
-    bonus: '-45% Recarga de Dash',
-    desc: 'Reduz quase pela metade o intervalo entre avanços sombrios.',
-  },
-  {
-    id: 'fragile_heart',
-    name: 'Coração Frágil',
-    bonus: '+2 Máscaras de Vida',
-    desc: 'Começa a partida com 7 Máscaras de Vida em vez de 5.',
   },
 ];
 
@@ -243,19 +248,39 @@ function formatTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function PixelMaskIcon({ filled }: { filled: boolean }) {
+function PixelMaskIcon({
+  filled,
+  damageState = null,
+}: {
+  filled: boolean;
+  damageState?: 'lost' | 'pulse' | null;
+}) {
+  const isLost = damageState === 'lost';
+  const isPulse = damageState === 'pulse';
+  const hornFill = isLost ? '#fca5a5' : filled ? '#f4f7fb' : '#334155';
+  const bodyFill = isLost ? '#f87171' : filled ? '#f4f7fb' : '#1e293b';
+  const chinFill = isLost ? '#fb923c' : filled ? '#cad6e6' : '#1e293b';
+
   return (
     <svg
       width="20"
       height="24"
       viewBox="0 0 10 12"
-      className={`transition-transform duration-150 ${filled ? 'scale-100' : 'scale-90 opacity-40'}`}
+      className={`transition-transform duration-150 ${
+        isLost
+          ? 'mask-damage-flash scale-100 opacity-95'
+          : isPulse
+            ? 'mask-damage-pulse scale-100'
+            : filled
+              ? 'scale-100'
+              : 'scale-90 opacity-40'
+      }`}
       aria-hidden="true"
     >
-      <rect x="2" y="0" width="2" height="3" fill={filled ? '#f4f7fb' : '#334155'} />
-      <rect x="6" y="0" width="2" height="3" fill={filled ? '#f4f7fb' : '#334155'} />
-      <rect x="1" y="3" width="8" height="7" fill={filled ? '#f4f7fb' : '#1e293b'} />
-      <rect x="2" y="10" width="6" height="1" fill={filled ? '#cad6e6' : '#1e293b'} />
+      <rect x="2" y="0" width="2" height="3" fill={hornFill} />
+      <rect x="6" y="0" width="2" height="3" fill={hornFill} />
+      <rect x="1" y="3" width="8" height="7" fill={bodyFill} />
+      <rect x="2" y="10" width="6" height="1" fill={chinFill} />
       <rect x="2" y="5" width="2" height="2" fill="#05070d" />
       <rect x="6" y="5" width="2" height="2" fill="#05070d" />
     </svg>
@@ -413,38 +438,67 @@ function PixelTipIcon() {
 }
 
 function PixelCreaturePreview({
+  kind,
   spriteKey,
   unlocked,
 }: {
+  kind: EnemyKind;
   spriteKey: string;
   unlocked: boolean;
 }) {
   const previewRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    const canvas = previewRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const sp = getSprites()[spriteKey];
-    if (!sp) return;
+    const pose = ENEMY_GALLERY_POSES[kind]?.[0];
+    const frames = pose?.frames?.length ? pose.frames : [spriteKey];
+    const fps = pose?.fps ?? 3;
+    let rafId = 0;
+    const startMs = performance.now();
 
-    ctx.imageSmoothingEnabled = false;
-    const scale = sp.w >= 36 ? 1 : 2;
-    const drawW = sp.w * scale;
-    const drawH = sp.h * scale;
-    const dx = Math.floor((canvas.width - drawW) / 2);
-    const dy = Math.floor((canvas.height - drawH) / 2);
-    ctx.drawImage(sp.normal, dx, dy, drawW, drawH);
-  }, [spriteKey]);
+    const drawFrame = (nowMs: number) => {
+      const canvas = previewRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const sprites = getSprites();
+      const frameIdx =
+        unlocked && frames.length > 1
+          ? Math.floor(((nowMs - startMs) / 1000) * fps) % frames.length
+          : 0;
+      const key = frames[frameIdx] ?? spriteKey;
+      const sp = sprites[key] ?? sprites[spriteKey];
+      if (!sp) return;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = false;
+      const scale = Math.max(
+        1,
+        Math.min(2, Math.floor(canvas.width / sp.w), Math.floor(canvas.height / sp.h))
+      );
+      const drawW = sp.w * scale;
+      const drawH = sp.h * scale;
+      const dx = Math.floor((canvas.width - drawW) / 2);
+      const dy = Math.floor((canvas.height - drawH) / 2);
+      ctx.drawImage(sp.normal, dx, dy, drawW, drawH);
+
+      if (unlocked && frames.length > 1) {
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+
+    drawFrame(startMs);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [kind, spriteKey, unlocked]);
 
   return (
-    <div className="w-14 h-14 rounded-md bg-[#050811] border border-slate-800/90 flex items-center justify-center shrink-0">
+    <div className="w-15 h-14 rounded-md bg-[#050811] border border-slate-800/90 flex items-center justify-center shrink-0">
       <canvas
         ref={previewRef}
-        width={52}
-        height={48}
+        width={56}
+        height={52}
         className={`pixel-canvas block ${unlocked ? 'opacity-100' : 'brightness-0 opacity-30'}`}
         aria-hidden="true"
       />
@@ -460,12 +514,26 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [soulSurgeKey, setSoulSurgeKey] = useState(0);
   const [healPulseKey, setHealPulseKey] = useState(0);
+  const [damagePulse, setDamagePulse] = useState<{ key: number; fromHp: number } | null>(null);
+  const damagePulseKeyRef = useRef(0);
+  const damageTimerRef = useRef<number | null>(null);
+  const [comboBrokenAlert, setComboBrokenAlert] = useState<{
+    seq: number;
+    multiplier: number;
+  } | null>(null);
+  const lastComboBrokenSeqRef = useRef(0);
+  const comboBrokenTimerRef = useRef<number | null>(null);
   const prevSoulRef = useRef(INITIAL_HUD.soul);
   const prevHpRef = useRef(INITIAL_HUD.hp);
   const [menuView, setMenuView] = useState<MenuView>('main');
   const [menuCursor, setMenuCursor] = useState(0);
   const [titleVisible, setTitleVisible] = useState(false);
   const [menuEntered, setMenuEntered] = useState(false);
+
+  const [unlockedCharms, setUnlockedCharms] = useState<UnlockedCharmsStore>(() =>
+    loadUnlockedCharms()
+  );
+  const unlockedCharmsRef = useRef<UnlockedCharmsStore>(unlockedCharms);
 
   const [runConfig, setRunConfig] = useState<RunConfig>({
     mode: 'classic',
@@ -485,6 +553,17 @@ export default function App() {
   const survivalRecordRef = useRef<SurvivalRecordStore>(survivalRecord);
   const [isNewSurvivalRecord, setIsNewSurvivalRecord] = useState(false);
 
+  const [storyCheckpoint, setStoryCheckpoint] = useState<StoryCheckpoint | null>(() =>
+    loadStoryCheckpoint()
+  );
+  const storyCheckpointRef = useRef<StoryCheckpoint | null>(storyCheckpoint);
+
+  const [pauseCursor, setPauseCursor] = useState(0);
+  const [endScreenCursor, setEndScreenCursor] = useState(0);
+  const [subMenuCursor, setSubMenuCursor] = useState(0);
+  const titleOverlayRef = useRef<HTMLDivElement | null>(null);
+  const galleryNavRef = useRef<((action: GalleryNavAction) => void) | null>(null);
+
   const [settings, setSettings] = useState<GameSettings>(() => ({
     muted: false,
     musicEnabled: loadMusicSetting(),
@@ -494,6 +573,7 @@ export default function App() {
       Boolean(loadAchievementStore().unlocked.guardian_slayer)
     ),
     gamepadEnabled: loadGamepadSetting(),
+    hapticsEnabled: loadHapticsSetting(),
     touchControlsMode: loadTouchControlsSetting(),
   }));
   const initialBeginnerTipsRef = useRef(settings.beginnerTips);
@@ -511,7 +591,14 @@ export default function App() {
   });
   const gamepadPollerRef = useRef(new GamepadPoller());
 
-  const [toasts, setToasts] = useState<Array<{ key: string; def: AchievementDefinition }>>([]);
+  const [confirmResetCharms, setConfirmResetCharms] = useState(false);
+
+  const [toasts, setToasts] = useState<
+    Array<
+      | { key: string; kind: 'achievement'; def: AchievementDefinition }
+      | { key: string; kind: 'charm'; charm: CharmDefinition; chapterNumber: number }
+    >
+  >([]);
   const [confirmResetAchievements, setConfirmResetAchievements] = useState(false);
   const toastTimersRef = useRef<number[]>([]);
 
@@ -534,6 +621,7 @@ export default function App() {
       sound.playAchievement();
       const created = newlyUnlocked.map((def, idx) => ({
         key: `${def.id}-${Date.now()}-${idx}`,
+        kind: 'achievement' as const,
         def,
       }));
       setToasts((prev) => [...prev.slice(-2), ...created]);
@@ -543,6 +631,28 @@ export default function App() {
         }, 4200);
         toastTimersRef.current.push(timerId);
       });
+    }
+  }, []);
+
+  const handleStoryComplete = useCallback((chapterNumber: number) => {
+    const { nextStore, unlockedCharm } = unlockStoryChapterCharmInStore(
+      unlockedCharmsRef.current,
+      chapterNumber
+    );
+    unlockedCharmsRef.current = nextStore;
+    setUnlockedCharms(nextStore);
+
+    if (unlockedCharm) {
+      sound.playAchievement();
+      const key = `charm-${unlockedCharm.id}-${Date.now()}`;
+      setToasts((prev) => [
+        ...prev.slice(-2),
+        { key, kind: 'charm', charm: unlockedCharm, chapterNumber },
+      ]);
+      const timerId = window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.key !== key));
+      }, 5000);
+      toastTimersRef.current.push(timerId);
     }
   }, []);
 
@@ -575,10 +685,28 @@ export default function App() {
     []
   );
 
+  const handleCheckpointChange = useCallback((checkpoint: StoryCheckpoint | null) => {
+    storyCheckpointRef.current = checkpoint;
+    setStoryCheckpoint(checkpoint);
+    if (checkpoint) {
+      saveStoryCheckpoint(checkpoint);
+    } else {
+      clearStoryCheckpoint();
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       toastTimersRef.current.forEach((id) => window.clearTimeout(id));
       toastTimersRef.current = [];
+      if (damageTimerRef.current !== null) {
+        window.clearTimeout(damageTimerRef.current);
+        damageTimerRef.current = null;
+      }
+      if (comboBrokenTimerRef.current !== null) {
+        window.clearTimeout(comboBrokenTimerRef.current);
+        comboBrokenTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -603,15 +731,66 @@ export default function App() {
       sound.unlockMusic();
       sound.playMenuConfirm();
       edgePressRef.current = { jump: false, attack: false, dash: false, cast: false };
+      if (damageTimerRef.current !== null) {
+        window.clearTimeout(damageTimerRef.current);
+        damageTimerRef.current = null;
+      }
+      if (comboBrokenTimerRef.current !== null) {
+        window.clearTimeout(comboBrokenTimerRef.current);
+        comboBrokenTimerRef.current = null;
+      }
+      setDamagePulse(null);
+      setComboBrokenAlert(null);
+      lastComboBrokenSeqRef.current = 0;
+      setHealPulseKey(0);
       setIsNewSurvivalRecord(false);
       setMenuView('main');
-      engineRef.current?.startNewGame(overrideConfig ?? runConfig);
+      const requested = overrideConfig ?? runConfig;
+      const safeConfig: RunConfig = {
+        ...requested,
+        charm: unlockedCharmsRef.current[requested.charm] ? requested.charm : 'longnail',
+      };
+      engineRef.current?.startNewGame(safeConfig);
     },
     [runConfig]
   );
 
+  const continueFromCheckpoint = useCallback(() => {
+    const cp = storyCheckpointRef.current;
+    if (!cp) {
+      startGame({ ...runConfig, mode: 'story' });
+      return;
+    }
+    sound.unlockMusic();
+    sound.playMenuConfirm();
+    edgePressRef.current = { jump: false, attack: false, dash: false, cast: false };
+    if (damageTimerRef.current !== null) {
+      window.clearTimeout(damageTimerRef.current);
+      damageTimerRef.current = null;
+    }
+    if (comboBrokenTimerRef.current !== null) {
+      window.clearTimeout(comboBrokenTimerRef.current);
+      comboBrokenTimerRef.current = null;
+    }
+    setDamagePulse(null);
+    setComboBrokenAlert(null);
+    lastComboBrokenSeqRef.current = 0;
+    setHealPulseKey(0);
+    setIsNewSurvivalRecord(false);
+    setMenuView('main');
+    const safeCharm: CharmId = unlockedCharmsRef.current[cp.charm] ? cp.charm : 'longnail';
+    setRunConfig({ mode: 'story', charm: safeCharm });
+    engineRef.current?.startFromCheckpoint({ ...cp, charm: safeCharm });
+  }, [runConfig, startGame]);
+
   const returnToMenu = useCallback(() => {
     sound.playMenuConfirm();
+    if (comboBrokenTimerRef.current !== null) {
+      window.clearTimeout(comboBrokenTimerRef.current);
+      comboBrokenTimerRef.current = null;
+    }
+    setComboBrokenAlert(null);
+    lastComboBrokenSeqRef.current = 0;
     setMenuView('main');
     setMenuCursor(0);
     engineRef.current?.returnToTitle();
@@ -661,6 +840,7 @@ export default function App() {
     const current = engine.getPhase();
     if (current === 'PLAYING') {
       sound.playMenuMove();
+      setPauseCursor(0);
       engine.setPhase('PAUSED');
     } else if (current === 'PAUSED') {
       sound.playMenuConfirm();
@@ -721,6 +901,16 @@ export default function App() {
     });
   }, []);
 
+  const toggleHaptics = useCallback(() => {
+    sound.playMenuMove();
+    setSettings((prev) => {
+      const next = !prev.hapticsEnabled;
+      haptics.setEnabled(next);
+      if (next) haptics.playTestPulse();
+      return { ...prev, hapticsEnabled: next };
+    });
+  }, []);
+
   const cycleTouchControlsMode = useCallback(() => {
     sound.playMenuMove();
     setSettings((prev) => {
@@ -732,7 +922,10 @@ export default function App() {
   }, []);
 
   const activeModeObj = MODES.find((m) => m.id === runConfig.mode) ?? MODES[0];
-  const activeCharmObj = CHARMS.find((c) => c.id === runConfig.charm) ?? CHARMS[0];
+  const safeActiveCharmId: CharmId = unlockedCharms[runConfig.charm] ? runConfig.charm : 'longnail';
+  const activeCharmObj =
+    CHARMS_CATALOG.find((c) => c.id === safeActiveCharmId) ?? CHARMS_CATALOG[0];
+  const unlockedCharmsCount = CHARMS_CATALOG.filter((c) => unlockedCharms[c.id]).length;
 
   const unlockedCount = ACHIEVEMENTS.filter((a) => Boolean(achievements.unlocked[a.id])).length;
   const discoveredCount = BESTIARY_ENTRIES.filter((entry) => {
@@ -746,13 +939,25 @@ export default function App() {
   const loreUnlockedCount = BESTIARY_ENTRIES.filter((entry) =>
     isBestiaryLoreUnlocked(entry, bestiary[entry.kind])
   ).length;
+  const galleryUnlockedCount = BESTIARY_ENTRIES.filter(
+    (entry) => (bestiary[entry.kind]?.defeated ?? 0) > 0
+  ).length;
 
   const mainMenuItems = [
     {
       id: 'start',
-      label: 'Iniciar Jogo',
-      meta: null,
-      action: () => startGame(),
+      label:
+        runConfig.mode === 'story' && storyCheckpoint
+          ? 'Continuar História'
+          : 'Iniciar Jogo',
+      meta:
+        runConfig.mode === 'story' && storyCheckpoint
+          ? `Checkpoint · Cap. ${storyCheckpoint.chapterIndex + 1}`
+          : null,
+      action: () =>
+        runConfig.mode === 'story' && storyCheckpoint
+          ? continueFromCheckpoint()
+          : startGame(),
     },
     {
       id: 'mode',
@@ -766,9 +971,10 @@ export default function App() {
     {
       id: 'charms',
       label: 'Amuletos',
-      meta: activeCharmObj.name,
+      meta: `${unlockedCharmsCount}/${CHARMS_CATALOG.length}`,
       action: () => {
         sound.playMenuConfirm();
+        setConfirmResetCharms(false);
         setMenuView('charms');
       },
     },
@@ -793,6 +999,15 @@ export default function App() {
       },
     },
     {
+      id: 'gallery',
+      label: 'Galeria',
+      meta: `${galleryUnlockedCount}/${BESTIARY_ENTRIES.length}`,
+      action: () => {
+        sound.playMenuConfirm();
+        setMenuView('gallery');
+      },
+    },
+    {
       id: 'controls',
       label: 'Controles',
       meta: null,
@@ -812,20 +1027,395 @@ export default function App() {
     },
   ];
 
+  const pauseMainItems = [
+    {
+      id: 'resume',
+      label: 'Retomar',
+      variant: 'primary' as const,
+      action: () => togglePause(),
+    },
+    ...(hud.mode === 'story' && storyCheckpoint
+      ? [
+          {
+            id: 'checkpoint',
+            label: `Retomar do Checkpoint (Cap. ${storyCheckpoint.chapterIndex + 1})`,
+            variant: 'amber' as const,
+            action: () => continueFromCheckpoint(),
+          },
+        ]
+      : []),
+    {
+      id: 'restart',
+      label: hud.mode === 'story' ? 'Nova História (Cap. 1)' : 'Reiniciar Arena',
+      variant: 'secondary' as const,
+      action: () => startGame(),
+    },
+    {
+      id: 'menu',
+      label: 'Menu Principal',
+      variant: 'ghost' as const,
+      action: () => returnToMenu(),
+    },
+  ];
+
+  const endScreenItems = [
+    ...(phase === 'GAME_OVER' && hud.mode === 'story' && storyCheckpoint
+      ? [
+          {
+            id: 'checkpoint',
+            label: `Continuar do Checkpoint (Cap. ${storyCheckpoint.chapterIndex + 1})`,
+            variant: 'amber' as const,
+            action: () => continueFromCheckpoint(),
+          },
+          {
+            id: 'restart',
+            label: 'Nova História (Cap. 1)',
+            variant: 'secondary' as const,
+            action: () => startGame(),
+          },
+        ]
+      : [
+          {
+            id: 'restart',
+            label: 'Jogar Novamente',
+            variant: 'primary' as const,
+            action: () => startGame(),
+          },
+        ]),
+    {
+      id: 'menu',
+      label: 'Menu Principal',
+      variant: 'secondary' as const,
+      action: () => returnToMenu(),
+    },
+  ];
+
+  const pauseQuickToggles = [
+    {
+      id: 'sound',
+      label: `Som: ${settings.muted ? 'Mudo' : 'Ligado'}`,
+      action: () => toggleMute(),
+    },
+    {
+      id: 'music',
+      label: `Música: ${settings.musicEnabled ? 'Lig.' : 'Desl.'}`,
+      action: () => toggleMusic(),
+    },
+    {
+      id: 'shake',
+      label: `Tremor: ${settings.screenShake ? 'Sim' : 'Não'}`,
+      action: () => toggleScreenShake(),
+    },
+    {
+      id: 'haptics',
+      label: `Vibração: ${settings.hapticsEnabled ? 'Sim' : 'Não'}`,
+      action: () => toggleHaptics(),
+    },
+    {
+      id: 'touch',
+      label: `Tela: ${
+        settings.touchControlsMode === 'auto'
+          ? 'Auto'
+          : settings.touchControlsMode === 'on'
+            ? 'Sim'
+            : 'Não'
+      }`,
+      action: () => cycleTouchControlsMode(),
+    },
+  ];
+
+  const touchModeLabel =
+    settings.touchControlsMode === 'auto'
+      ? 'Automático (Celular)'
+      : settings.touchControlsMode === 'on'
+        ? 'Sempre Ativado'
+        : 'Desativado';
+
+  const optionsItems = [
+    {
+      id: 'gamepad',
+      title: 'Controle Bluetooth / USB',
+      subtitle: connectedGamepad
+        ? `Detectado: ${connectedGamepad.label}`
+        : 'PS4 DualShock 4, Xbox ou padrão',
+      value: settings.gamepadEnabled ? 'Ativado' : 'Desativado',
+      active: settings.gamepadEnabled,
+      action: toggleGamepad,
+    },
+    {
+      id: 'touch',
+      title: 'Botões na Tela (Celular)',
+      subtitle: 'Direcional e botões de ação sobre a arena',
+      value: touchModeLabel,
+      active: settings.touchControlsMode !== 'off',
+      action: cycleTouchControlsMode,
+    },
+    {
+      id: 'music',
+      title: 'Música de Fundo',
+      subtitle: 'Trilha sonora orquestral contínua na arena',
+      value: settings.musicEnabled ? 'Ativada' : 'Desativada',
+      active: settings.musicEnabled,
+      action: toggleMusic,
+    },
+    {
+      id: 'mute',
+      title: 'Áudio Geral (Som e Música)',
+      subtitle: null as string | null,
+      value: settings.muted ? 'Silenciado' : 'Ativado',
+      active: !settings.muted,
+      action: toggleMute,
+    },
+    {
+      id: 'shake',
+      title: 'Tremor de Tela',
+      subtitle: null as string | null,
+      value: settings.screenShake ? 'Ativado' : 'Desativado',
+      active: settings.screenShake,
+      action: toggleScreenShake,
+    },
+    {
+      id: 'haptics',
+      title: 'Vibração (Feedback Tátil)',
+      subtitle: 'Pulso tátil ao sofrer dano, atacar ou usar dash',
+      value: settings.hapticsEnabled ? 'Ativada' : 'Desativada',
+      active: settings.hapticsEnabled,
+      action: toggleHaptics,
+    },
+    {
+      id: 'scanlines',
+      title: 'Linhas Retrô (CRT)',
+      subtitle: null as string | null,
+      value: settings.scanlines ? 'Ativado' : 'Desativado',
+      active: settings.scanlines,
+      action: toggleScanlines,
+    },
+    {
+      id: 'tips',
+      title: 'Dicas para Iniciantes',
+      subtitle: null as string | null,
+      value: settings.beginnerTips ? 'Ativado' : 'Desativado',
+      active: settings.beginnerTips,
+      action: toggleBeginnerTips,
+    },
+  ];
+
+  const handleSubMenuAction = useCallback(
+    (action: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'back') => {
+      if (action === 'back') {
+        sound.playMenuMove();
+        setConfirmResetCharms(false);
+        setConfirmResetAchievements(false);
+        setConfirmResetBestiary(false);
+        setMenuView('main');
+        return;
+      }
+
+      if (menuView === 'options') {
+        const count = optionsItems.length;
+        const cur = Math.min(Math.max(0, subMenuCursor), count - 1);
+        if (action === 'up') {
+          sound.playMenuMove();
+          setSubMenuCursor((cur - 1 + count) % count);
+        } else if (action === 'down') {
+          sound.playMenuMove();
+          setSubMenuCursor((cur + 1) % count);
+        } else if (action === 'left' || action === 'right' || action === 'confirm') {
+          optionsItems[cur]?.action();
+        }
+        return;
+      }
+
+      if (menuView === 'mode') {
+        const hasCheckpointFooter = runConfig.mode === 'story' && Boolean(storyCheckpoint);
+        const footerCount = hasCheckpointFooter ? 2 : 1;
+        const total = MODES.length + footerCount;
+        const cur = Math.min(Math.max(0, subMenuCursor), total - 1);
+        if (action === 'up') {
+          sound.playMenuMove();
+          if (cur === 0) setSubMenuCursor(MODES.length);
+          else if (cur === 1 || cur === 2) setSubMenuCursor(0);
+          else if (cur === 3 || cur === 4) setSubMenuCursor(cur - 2);
+          else setSubMenuCursor(3);
+        } else if (action === 'down') {
+          sound.playMenuMove();
+          if (cur === 0) setSubMenuCursor(1);
+          else if (cur === 1 || cur === 2) setSubMenuCursor(cur + 2);
+          else if (cur === 3 || cur === 4) setSubMenuCursor(MODES.length);
+          else setSubMenuCursor(0);
+        } else if (action === 'left' || action === 'right') {
+          if (cur === 1 || cur === 2) {
+            sound.playMenuMove();
+            setSubMenuCursor(cur === 1 ? 2 : 1);
+          } else if (cur === 3 || cur === 4) {
+            sound.playMenuMove();
+            setSubMenuCursor(cur === 3 ? 4 : 3);
+          } else if (cur >= MODES.length && hasCheckpointFooter) {
+            sound.playMenuMove();
+            setSubMenuCursor(cur === MODES.length ? MODES.length + 1 : MODES.length);
+          }
+        } else if (action === 'confirm') {
+          if (cur < MODES.length) {
+            sound.playMenuConfirm();
+            setRunConfig((prev) => ({ ...prev, mode: MODES[cur].id }));
+          } else if (hasCheckpointFooter && cur === MODES.length + 1) {
+            continueFromCheckpoint();
+          } else {
+            startGame();
+          }
+        }
+        return;
+      }
+
+      if (menuView === 'charms') {
+        const count = CHARMS_CATALOG.length + 2; // 4 charms + reset + start
+        const cur = Math.min(Math.max(0, subMenuCursor), count - 1);
+        if (action === 'up') {
+          sound.playMenuMove();
+          setSubMenuCursor((cur - 2 + count) % count);
+        } else if (action === 'down') {
+          sound.playMenuMove();
+          setSubMenuCursor((cur + 2) % count);
+        } else if (action === 'left' || action === 'right') {
+          sound.playMenuMove();
+          setSubMenuCursor(cur % 2 === 0 ? cur + 1 : cur - 1);
+        } else if (action === 'confirm') {
+          if (cur < CHARMS_CATALOG.length) {
+            const charm = CHARMS_CATALOG[cur];
+            if (!unlockedCharms[charm.id]) {
+              sound.playWallHit();
+              return;
+            }
+            sound.playMenuConfirm();
+            setRunConfig((prev) => ({ ...prev, charm: charm.id }));
+          } else if (cur === CHARMS_CATALOG.length) {
+            if (!confirmResetCharms) {
+              sound.playMenuMove();
+              setConfirmResetCharms(true);
+            } else {
+              sound.playMenuConfirm();
+              const fresh = resetUnlockedCharms();
+              unlockedCharmsRef.current = fresh;
+              setUnlockedCharms(fresh);
+              setRunConfig((prev) => ({ ...prev, charm: 'longnail' }));
+              setConfirmResetCharms(false);
+            }
+          } else {
+            startGame();
+          }
+        }
+        return;
+      }
+
+      if (menuView === 'achievements' || menuView === 'bestiary') {
+        if (action === 'up' || action === 'down') {
+          titleOverlayRef.current?.scrollBy({
+            top: action === 'up' ? -140 : 140,
+            behavior: 'smooth',
+          });
+        } else if (action === 'left' || action === 'right') {
+          sound.playMenuMove();
+          setSubMenuCursor((prev) => (prev === 0 ? 1 : 0));
+        } else if (action === 'confirm') {
+          if (subMenuCursor === 0) {
+            if (menuView === 'achievements') {
+              if (!confirmResetAchievements) {
+                sound.playMenuMove();
+                setConfirmResetAchievements(true);
+              } else {
+                sound.playMenuConfirm();
+                const fresh = resetAchievementStore();
+                achievementStoreRef.current = fresh;
+                setAchievements(fresh);
+                setConfirmResetAchievements(false);
+              }
+            } else {
+              if (!confirmResetBestiary) {
+                sound.playMenuMove();
+                setConfirmResetBestiary(true);
+              } else {
+                sound.playMenuConfirm();
+                const fresh = resetBestiaryStore();
+                bestiaryStoreRef.current = fresh;
+                setBestiary(fresh);
+                setConfirmResetBestiary(false);
+              }
+            }
+          } else {
+            startGame();
+          }
+        }
+        return;
+      }
+
+      if (menuView === 'controls') {
+        if (action === 'up' || action === 'down') {
+          titleOverlayRef.current?.scrollBy({
+            top: action === 'up' ? -120 : 120,
+            behavior: 'smooth',
+          });
+        } else if (action === 'left' || action === 'right' || action === 'confirm') {
+          cycleTouchControlsMode();
+        }
+        return;
+      }
+
+      if (menuView === 'gallery') {
+        galleryNavRef.current?.(action);
+      }
+    },
+    [
+      menuView,
+      subMenuCursor,
+      optionsItems,
+      runConfig.mode,
+      storyCheckpoint,
+      continueFromCheckpoint,
+      startGame,
+      unlockedCharms,
+      confirmResetCharms,
+      confirmResetAchievements,
+      confirmResetBestiary,
+      cycleTouchControlsMode,
+    ]
+  );
+
+  const pauseAllActions = [...pauseMainItems, ...pauseQuickToggles];
+
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const menuViewRef = useRef(menuView);
   menuViewRef.current = menuView;
   const menuCursorRef = useRef(menuCursor);
   menuCursorRef.current = menuCursor;
+  const handleSubMenuActionRef = useRef(handleSubMenuAction);
+  handleSubMenuActionRef.current = handleSubMenuAction;
+  const pauseCursorRef = useRef(pauseCursor);
+  pauseCursorRef.current = pauseCursor;
+  const pauseMainCountRef = useRef(pauseMainItems.length);
+  pauseMainCountRef.current = pauseMainItems.length;
+  const pauseQuickCountRef = useRef(pauseQuickToggles.length);
+  pauseQuickCountRef.current = pauseQuickToggles.length;
+  const pauseAllActionsRef = useRef(pauseAllActions);
+  pauseAllActionsRef.current = pauseAllActions;
+  const endScreenCursorRef = useRef(endScreenCursor);
+  endScreenCursorRef.current = endScreenCursor;
+  const endScreenItemsRef = useRef(endScreenItems);
+  endScreenItemsRef.current = endScreenItems;
   const mainMenuItemsRef = useRef(mainMenuItems);
   mainMenuItemsRef.current = mainMenuItems;
   const startGameRef = useRef(startGame);
   startGameRef.current = startGame;
+  const continueFromCheckpointRef = useRef(continueFromCheckpoint);
+  continueFromCheckpointRef.current = continueFromCheckpoint;
+  const hudModeRef = useRef<GameMode>(hud.mode);
+  hudModeRef.current = hud.mode;
   const returnToMenuRef = useRef(returnToMenu);
   returnToMenuRef.current = returnToMenu;
   const togglePauseRef = useRef(togglePause);
   togglePauseRef.current = togglePause;
+  const safeActiveCharmIdRef = useRef<CharmId>(safeActiveCharmId);
+  safeActiveCharmIdRef.current = safeActiveCharmId;
   const connectedGamepadIdRef = useRef<string | null>(connectedGamepad?.id ?? null);
 
   useEffect(() => {
@@ -833,7 +1423,27 @@ export default function App() {
   }, [settings.musicEnabled]);
 
   useEffect(() => {
+    haptics.setEnabled(settings.hapticsEnabled);
+  }, [settings.hapticsEnabled]);
+
+  useEffect(() => {
+    setSubMenuCursor(menuView === 'achievements' || menuView === 'bestiary' ? 1 : 0);
+    if (titleOverlayRef.current) {
+      titleOverlayRef.current.scrollTop = 0;
+    }
+  }, [menuView]);
+
+  useEffect(() => {
+    if (phase !== 'TITLE_MENU' || menuView === 'main') return;
+    const activeEl = titleOverlayRef.current?.querySelector<HTMLElement>('[data-submenu-active="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [phase, menuView, subMenuCursor]);
+
+  useEffect(() => {
     sound.setMusicDucked(phase !== 'PLAYING');
+    if (phase === 'VICTORY' || phase === 'GAME_OVER') {
+      setEndScreenCursor(0);
+    }
   }, [phase]);
 
   useEffect(() => {
@@ -885,6 +1495,39 @@ export default function App() {
         }
         if (snapshot.hp > prevHpRef.current && prevHpRef.current > 0) {
           setHealPulseKey((k) => k + 1);
+        } else if (
+          snapshot.hp < prevHpRef.current &&
+          snapshot.elapsedSeconds > 0 &&
+          engine.getPhase() !== 'TITLE_MENU'
+        ) {
+          const prevHp = prevHpRef.current;
+          damagePulseKeyRef.current += 1;
+          const nextKey = damagePulseKeyRef.current;
+          setDamagePulse({ key: nextKey, fromHp: prevHp });
+          if (damageTimerRef.current !== null) {
+            window.clearTimeout(damageTimerRef.current);
+          }
+          damageTimerRef.current = window.setTimeout(() => {
+            setDamagePulse((cur) => (cur?.key === nextKey ? null : cur));
+            damageTimerRef.current = null;
+          }, 520);
+        }
+        if (snapshot.comboBrokenSeq === 0) {
+          lastComboBrokenSeqRef.current = 0;
+        } else if (snapshot.comboBrokenSeq > lastComboBrokenSeqRef.current) {
+          lastComboBrokenSeqRef.current = snapshot.comboBrokenSeq;
+          const seq = snapshot.comboBrokenSeq;
+          setComboBrokenAlert({
+            seq,
+            multiplier: snapshot.comboBrokenMultiplier,
+          });
+          if (comboBrokenTimerRef.current !== null) {
+            window.clearTimeout(comboBrokenTimerRef.current);
+          }
+          comboBrokenTimerRef.current = window.setTimeout(() => {
+            setComboBrokenAlert((cur) => (cur?.seq === seq ? null : cur));
+            comboBrokenTimerRef.current = null;
+          }, 1150);
         }
         prevSoulRef.current = snapshot.soul;
         prevHpRef.current = snapshot.hp;
@@ -892,7 +1535,9 @@ export default function App() {
       },
       handleAchievementEvent,
       handleBestiaryEvent,
-      handleWaveSurvived
+      handleWaveSurvived,
+      handleStoryComplete,
+      handleCheckpointChange
     );
     engine.setBeginnerTips(initialBeginnerTipsRef.current);
     engineRef.current = engine;
@@ -940,24 +1585,94 @@ export default function App() {
               sound.playMenuMove();
               setMenuCursor((prev) => (prev + 1) % items.length);
             } else if ((menuActions.left || menuActions.right) && curIdx > 0) {
-              sound.playMenuMove();
-              setMenuCursor((prev) => (prev % 2 === 1 ? prev + 1 : prev - 1));
+              setMenuCursor((prev) => {
+                const next = prev % 2 === 1 ? prev + 1 : prev - 1;
+                if (next > 0 && next < items.length) {
+                  sound.playMenuMove();
+                  return next;
+                }
+                return prev;
+              });
             } else if (menuActions.confirm) {
               items[curIdx]?.action();
             }
-          } else if (menuActions.back || pausePressed) {
-            sound.playMenuMove();
-            setMenuView('main');
+          } else {
+            if (menuActions.back || pausePressed) {
+              handleSubMenuActionRef.current('back');
+            } else if (menuActions.up) {
+              handleSubMenuActionRef.current('up');
+            } else if (menuActions.down) {
+              handleSubMenuActionRef.current('down');
+            } else if (menuActions.left) {
+              handleSubMenuActionRef.current('left');
+            } else if (menuActions.right) {
+              handleSubMenuActionRef.current('right');
+            } else if (menuActions.confirm) {
+              handleSubMenuActionRef.current('confirm');
+            }
           }
         } else if (currentPhase === 'PLAYING' && pausePressed) {
           togglePauseRef.current();
         } else if (currentPhase === 'PAUSED') {
-          if (pausePressed || menuActions.back || menuActions.confirm) {
+          const mainCount = pauseMainCountRef.current;
+          const quickCount = pauseQuickCountRef.current;
+          const totalCount = mainCount + quickCount;
+          const curIdx = Math.min(Math.max(0, pauseCursorRef.current), Math.max(0, totalCount - 1));
+
+          if (pausePressed || menuActions.back) {
             togglePauseRef.current();
+          } else if (menuActions.up) {
+            sound.playMenuMove();
+            setPauseCursor(() => {
+              if (curIdx >= mainCount) return mainCount - 1;
+              if (curIdx === 0) return mainCount;
+              return curIdx - 1;
+            });
+          } else if (menuActions.down) {
+            sound.playMenuMove();
+            setPauseCursor(() => {
+              if (curIdx < mainCount - 1) return curIdx + 1;
+              if (curIdx === mainCount - 1) return mainCount;
+              return 0;
+            });
+          } else if (menuActions.left) {
+            if (curIdx >= mainCount && quickCount > 0) {
+              sound.playMenuMove();
+              const offset = (curIdx - mainCount - 1 + quickCount) % quickCount;
+              setPauseCursor(mainCount + offset);
+            }
+          } else if (menuActions.right) {
+            if (curIdx >= mainCount && quickCount > 0) {
+              sound.playMenuMove();
+              const offset = (curIdx - mainCount + 1) % quickCount;
+              setPauseCursor(mainCount + offset);
+            }
+          } else if (menuActions.confirm) {
+            pauseAllActionsRef.current[curIdx]?.action();
+          }
+        } else if (currentPhase === 'CAMPFIRE') {
+          if (menuActions.confirm || menuActions.back || pausePressed) {
+            sound.playMenuConfirm();
+            engine.closeCampfireMenu();
           }
         } else if (currentPhase === 'VICTORY' || currentPhase === 'GAME_OVER') {
-          if (menuActions.confirm) {
-            startGameRef.current();
+          const items = endScreenItemsRef.current;
+          const curIdx = Math.min(
+            Math.max(0, endScreenCursorRef.current),
+            Math.max(0, items.length - 1)
+          );
+          if (menuActions.up || menuActions.left) {
+            if (items.length > 0) {
+              sound.playMenuMove();
+              setEndScreenCursor((curIdx - 1 + items.length) % items.length);
+            }
+          } else if (menuActions.down || menuActions.right) {
+            if (items.length > 0) {
+              sound.playMenuMove();
+              setEndScreenCursor((curIdx + 1) % items.length);
+            }
+          } else if (menuActions.confirm) {
+            items[curIdx]?.action();
           } else if (menuActions.back) {
             returnToMenuRef.current();
           }
@@ -1045,8 +1760,14 @@ export default function App() {
             e.code === 'KeyD'
           ) {
             if (menuCursor > 0) {
-              sound.playMenuMove();
-              setMenuCursor((prev) => (prev % 2 === 1 ? prev + 1 : prev - 1));
+              setMenuCursor((prev) => {
+                const next = prev % 2 === 1 ? prev + 1 : prev - 1;
+                if (next > 0 && next < mainMenuItems.length) {
+                  sound.playMenuMove();
+                  return next;
+                }
+                return prev;
+              });
             }
             return;
           }
@@ -1054,9 +1775,62 @@ export default function App() {
             mainMenuItems[menuCursor]?.action();
             return;
           }
-        } else if (e.code === 'Escape' || e.code === 'Backspace') {
-          sound.playMenuMove();
-          setMenuView('main');
+        } else {
+          if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+            handleSubMenuAction('up');
+            return;
+          }
+          if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+            handleSubMenuAction('down');
+            return;
+          }
+          if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+            handleSubMenuAction('left');
+            return;
+          }
+          if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+            handleSubMenuAction('right');
+            return;
+          }
+          if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyZ') {
+            handleSubMenuAction('confirm');
+            return;
+          }
+          if (e.code === 'Escape' || e.code === 'Backspace') {
+            handleSubMenuAction('back');
+            return;
+          }
+        }
+        return;
+      }
+
+      if (currentPhase === 'VICTORY' || currentPhase === 'GAME_OVER') {
+        if (e.repeat) return;
+        const items = endScreenItemsRef.current;
+        const curIdx = Math.min(
+          Math.max(0, endScreenCursorRef.current),
+          Math.max(0, items.length - 1)
+        );
+        if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'ArrowLeft' || e.code === 'KeyA') {
+          if (items.length > 0) {
+            sound.playMenuMove();
+            setEndScreenCursor((curIdx - 1 + items.length) % items.length);
+          }
+          return;
+        }
+        if (e.code === 'ArrowDown' || e.code === 'KeyS' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+          if (items.length > 0) {
+            sound.playMenuMove();
+            setEndScreenCursor((curIdx + 1) % items.length);
+          }
+          return;
+        }
+        if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyZ') {
+          items[curIdx]?.action();
+          return;
+        }
+        if (e.code === 'Escape' || e.code === 'Backspace') {
+          returnToMenuRef.current();
           return;
         }
         return;
@@ -1065,6 +1839,11 @@ export default function App() {
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (currentPhase === 'PLAYING' || currentPhase === 'PAUSED') {
           togglePause();
+          return;
+        }
+        if (currentPhase === 'CAMPFIRE') {
+          sound.playMenuMove();
+          engineRef.current?.closeCampfireMenu();
           return;
         }
       }
@@ -1103,7 +1882,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [menuCursor, menuView, mainMenuItems, togglePause]);
+  }, [menuCursor, menuView, mainMenuItems, handleSubMenuAction, togglePause]);
 
   const soulPercent = Math.min(100, Math.round((hud.soul / hud.maxSoul) * 100));
   const soulReady = hud.soul >= 33;
@@ -1111,155 +1890,34 @@ export default function App() {
   const showTouchControls =
     settings.touchControlsMode === 'on' ||
     (settings.touchControlsMode === 'auto' && isTouchDevice);
-  const touchModeLabel =
-    settings.touchControlsMode === 'auto'
-      ? 'Automático (Celular)'
-      : settings.touchControlsMode === 'on'
-        ? 'Sempre Ativado'
-        : 'Desativado';
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#05070d] text-slate-100 flex flex-col relative">
-      {/* Top Bar (shown during gameplay/pause/endgame; full-screen menu takes over on TITLE_MENU) */}
-      {!isTitle && (
-        <header className="shrink-0 h-13 px-4 md:px-6 border-b border-slate-800/80 bg-[#080c16] flex items-center justify-between gap-4 z-10">
-          <div className="flex items-center gap-3 min-w-0">
-            <h1 className="font-display text-base md:text-lg font-bold tracking-wide text-slate-100 whitespace-nowrap shrink-0">
-              Cavaleiro do Abismo
-            </h1>
-          </div>
-
-          <div className="hidden sm:flex items-center gap-2.5 text-xs text-slate-400 font-mono-num whitespace-nowrap">
-            <span className="text-slate-200">
-              {hud.totalWaves === null
-                ? `Onda ${hud.wave} · ${Math.round(hud.speedMultiplier * 100)}% Vel.`
-                : `Onda ${hud.wave}/${hud.totalWaves}`}
-            </span>
-            {hud.mode === 'classic' && hud.speedMultiplier > 1.01 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    hud.speedMultiplier >= 1.35 ? 'text-amber-300 font-semibold' : 'text-sky-200'
-                  }
-                >
-                  Agressividade {Math.round(hud.speedMultiplier * 100)}%
-                </span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <span className="text-slate-400 font-sans">{hud.waveTitle}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Pontos {hud.score}
-              {hud.comboMultiplier > 1 && (
-                <span className="ml-1.5 text-amber-300 font-semibold">
-                  ×{hud.comboMultiplier}
-                </span>
-              )}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{formatTime(hud.elapsedSeconds)}</span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {settings.gamepadEnabled && connectedGamepad && (
-              <span
-                title={`${connectedGamepad.label} conectado`}
-                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium text-sky-200 bg-sky-950/50 border border-sky-400/40 whitespace-nowrap"
-              >
-                <Gamepad2 className="w-3.5 h-3.5" />
-                <span>{connectedGamepad.label}</span>
-              </span>
-            )}
-
-            <button
-              type="button"
-              onClick={cycleTouchControlsMode}
-              title="Alternar botões na tela para celular"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                showTouchControls
-                  ? 'text-sky-200 bg-sky-950/60 border-sky-400/50 hover:bg-sky-900/60'
-                  : 'text-slate-300 bg-slate-900 border-slate-800 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Tela: {settings.touchControlsMode === 'auto' ? 'Auto' : settings.touchControlsMode === 'on' ? 'Sim' : 'Não'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={settings.muted ? 'Ativar som' : 'Silenciar som'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-300 bg-slate-900 border border-slate-800 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-400"
-            >
-              {settings.muted ? (
-                <VolumeX className="w-3.5 h-3.5" />
-              ) : (
-                <Volume2 className="w-3.5 h-3.5" />
-              )}
-              <span>{settings.muted ? 'Mudo' : 'Som'}</span>
-            </button>
-
-            {(phase === 'PLAYING' || phase === 'PAUSED') && (
-              <>
-                <button
-                  type="button"
-                  onClick={togglePause}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-300 bg-slate-900 border border-slate-800 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-400"
-                >
-                  {phase === 'PAUSED' ? (
-                    <>
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Retomar</span>
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="w-3.5 h-3.5" />
-                      <span>Pausar</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => startGame()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-300 bg-slate-900 border border-slate-800 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-400"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reiniciar</span>
-                </button>
-              </>
-            )}
-          </div>
-        </header>
-      )}
-
-      {/* Main Canvas Stage (Full-screen backdrop during TITLE_MENU, 16:9 Arena during play) */}
+      {/* Main Canvas Stage (Full-screen backdrop during TITLE_MENU, near-fullscreen 16:9 Arena during play) */}
       <main
         className={
           isTitle
             ? 'fixed inset-0 z-0'
-            : 'flex-1 min-h-0 flex items-center justify-center p-2 sm:p-4 relative'
+            : 'flex-1 min-h-0 flex items-center justify-center p-1 sm:p-2 relative'
         }
       >
         <div
           className={
             isTitle
               ? 'w-full h-full relative'
-              : 'relative w-full h-full max-w-[1280px] flex items-center justify-center'
+              : 'relative w-full h-full flex items-center justify-center'
           }
         >
           <div
             className={
               isTitle
                 ? 'w-full h-full relative bg-[#05070d]'
-                : 'relative aspect-video max-h-full max-w-full w-auto h-auto rounded-lg overflow-hidden border border-slate-800 shadow-[0_24px_80px_rgba(0,0,0,0.85)] bg-[#05070d]'
+                : 'relative aspect-video max-h-full max-w-full w-auto h-auto rounded-lg overflow-hidden border border-slate-800/80 shadow-[0_24px_80px_rgba(0,0,0,0.85)] bg-[#05070d]'
             }
             style={
               isTitle
                 ? undefined
-                : { width: 'min(100%, max(260px, calc((100vh - 118px) * 16 / 9)))' }
+                : { width: 'min(100%, max(260px, calc((100vh - 16px) * 16 / 9)))' }
             }
           >
             <canvas
@@ -1288,10 +1946,16 @@ export default function App() {
               />
             )}
 
-            {/* In-Arena Top-Left Hollow Knight HUD + Combo Counter */}
+            {/* In-Arena Top-Left Hollow Knight HUD */}
             {!isTitle && (
-              <div className="pointer-events-none absolute top-3 left-3 flex flex-col items-start gap-2">
-                <div className="flex items-center gap-3 bg-[#05070d]/75 backdrop-blur-[2px] px-3 py-2 rounded-md border border-slate-800/70">
+              <div className="pointer-events-none absolute top-3 left-3 z-20 flex items-start gap-2">
+                <div
+                  className={`flex items-center gap-3 bg-[#05070d]/75 backdrop-blur-[2px] px-3 py-2 rounded-md border transition-all duration-200 ${
+                    damagePulse
+                      ? 'border-red-400/80 shadow-[0_0_16px_rgba(248,113,113,0.38)]'
+                      : 'border-slate-800/70'
+                  }`}
+                >
                   <div className="relative shrink-0">
                     {soulSurgeKey > 0 && (
                       <span
@@ -1336,19 +2000,30 @@ export default function App() {
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-1">
                       {Array.from({ length: hud.maxHp }).map((_, idx) => {
-                        const isNewlyHealed = healPulseKey > 0 && idx === hud.hp - 1;
+                        const isNewlyHealed = healPulseKey > 0 && idx === hud.hp - 1 && !damagePulse;
+                        const isJustLost =
+                          damagePulse !== null && idx >= hud.hp && idx < damagePulse.fromHp;
+                        const isDamagedPulse =
+                          damagePulse !== null && idx < hud.hp;
+                        const damageState = isJustLost ? 'lost' : isDamagedPulse ? 'pulse' : null;
+                        const maskKey = isJustLost || isDamagedPulse
+                          ? `dmg-${idx}-${damagePulse.key}`
+                          : isNewlyHealed
+                            ? `heal-${idx}-${healPulseKey}`
+                            : idx;
+
                         return (
                           <div
-                            key={isNewlyHealed ? `heal-${idx}-${healPulseKey}` : idx}
+                            key={maskKey}
                             className={isNewlyHealed ? 'mask-heal-pop' : undefined}
                           >
-                            <PixelMaskIcon filled={idx < hud.hp} />
+                            <PixelMaskIcon filled={idx < hud.hp} damageState={damageState} />
                           </div>
                         );
                       })}
                     </div>
                     <div className="flex items-center gap-2 text-[10px] font-mono-num text-slate-300">
-                      <span>
+                      <span className={damagePulse ? 'text-red-300 transition-colors' : undefined}>
                         Vida {hud.hp}/{hud.maxHp}
                       </span>
                       <span aria-hidden="true">·</span>
@@ -1359,118 +2034,227 @@ export default function App() {
                   </div>
                 </div>
 
-                {phase === 'PLAYING' && hud.comboCount > 0 && (
-                  <div
-                    aria-live="polite"
-                    className={`min-w-[148px] bg-[#05070d]/82 backdrop-blur-[2px] px-3 py-1.5 rounded-md border transition-colors duration-150 ${
-                      hud.comboMultiplier >= 3
-                        ? 'border-orange-400/80 shadow-[0_0_16px_rgba(251,146,60,0.28)]'
-                        : hud.comboMultiplier >= 2.5
-                          ? 'border-amber-400/70'
-                          : hud.comboMultiplier >= 1.5
-                            ? 'border-sky-400/60'
-                            : 'border-slate-700/75'
-                    }`}
+                {phase === 'PLAYING' && (
+                  <button
+                    type="button"
+                    onClick={togglePause}
+                    aria-label="Pausar jogo"
+                    title="Pausar (Esc / P)"
+                    className="pointer-events-auto w-8 h-8 rounded-md bg-[#05070d]/70 border border-slate-800/75 text-slate-300 hover:bg-slate-800/90 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   >
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="font-display text-xs font-bold tracking-wide text-white">
-                        Combo {hud.comboCount}x
-                      </span>
-                      <span
-                        className={`font-mono-num text-xs font-bold ${
-                          hud.comboMultiplier >= 3
-                            ? 'text-orange-300'
-                            : hud.comboMultiplier >= 2.5
-                              ? 'text-amber-300'
-                              : hud.comboMultiplier >= 1.5
-                                ? 'text-sky-300'
-                                : 'text-slate-300'
-                        }`}
-                      >
-                        {hud.comboMultiplier > 1 ? `×${hud.comboMultiplier} Pontos` : '×1 Pontos'}
-                      </span>
-                    </div>
-                    <div className="mt-1 w-full h-1 bg-slate-900/90 rounded-xs overflow-hidden">
-                      <div
-                        className={`h-full transition-[width] duration-75 ${
-                          hud.comboMultiplier >= 3
-                            ? 'bg-orange-400'
-                            : hud.comboMultiplier >= 2.5
-                              ? 'bg-amber-300'
-                              : hud.comboMultiplier >= 1.5
-                                ? 'bg-sky-300'
-                                : 'bg-slate-400'
-                        }`}
-                        style={{ width: `${Math.round(hud.comboTimeRemaining * 100)}%` }}
-                      />
-                    </div>
-                  </div>
+                    <Pause className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
             )}
 
-            {/* Animated Wave Transition Banner */}
-            {phase === 'PLAYING' && hud.bannerText && (
+            {/* Animated Wave Transition Banner (centered in clear top lane on desktop, below corner HUDs on compact viewports) */}
+            {phase === 'PLAYING' && hud.bannerText && (() => {
+              const isBossBanner =
+                hud.bannerText.includes('Guardião') ||
+                hud.bannerText.includes('Alerta') ||
+                hud.bannerText.includes('Receptáculo') ||
+                hud.bannerText.includes('Irmãos');
+              return (
+                <div
+                  key={hud.bannerId}
+                  className={`wave-banner-enter pointer-events-none absolute top-28 sm:top-32 lg:top-3 left-1/2 -translate-x-1/2 z-10 w-fit max-w-[min(86%,380px)] lg:max-w-[min(400px,calc(100%-600px))] text-center px-4 py-1.5 bg-[#05070d]/88 backdrop-blur-[2px] rounded-md shadow-[0_10px_28px_rgba(0,0,0,0.85)] border ${
+                    isBossBanner ? 'border-orange-400/65' : 'border-sky-300/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`hidden sm:block h-px w-4 shrink-0 ${
+                        isBossBanner
+                          ? 'bg-gradient-to-r from-transparent to-orange-400/80'
+                          : 'bg-gradient-to-r from-transparent to-sky-300/70'
+                      }`}
+                    />
+                    <p
+                      className={`font-display text-xs sm:text-sm font-semibold tracking-wide leading-snug ${
+                        isBossBanner ? 'text-amber-200' : 'text-slate-100'
+                      }`}
+                    >
+                      {hud.bannerText}
+                    </p>
+                    <span
+                      aria-hidden="true"
+                      className={`hidden sm:block h-px w-4 shrink-0 ${
+                        isBossBanner
+                          ? 'bg-gradient-to-l from-transparent to-orange-400/80'
+                          : 'bg-gradient-to-l from-transparent to-sky-300/70'
+                      }`}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Centered Combo Quebrado Punishment Alert */}
+            {!isTitle && comboBrokenAlert && (
               <div
-                key={hud.bannerId}
-                className={`wave-banner-enter pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 text-center px-5 py-2 bg-[#05070d]/90 backdrop-blur-[2px] rounded-md shadow-[0_10px_28px_rgba(0,0,0,0.85)] border ${
-                  hud.bannerText.includes('Guardião') || hud.bannerText.includes('Alerta')
-                    ? 'border-orange-400/65'
-                    : 'border-sky-300/40'
-                }`}
+                key={`combo-broken-${comboBrokenAlert.seq}`}
+                role="status"
+                aria-live="assertive"
+                className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
               >
-                <div className="flex items-center justify-center gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className={`h-px w-6 ${
-                      hud.bannerText.includes('Guardião') || hud.bannerText.includes('Alerta')
-                        ? 'bg-gradient-to-r from-transparent to-orange-400/80'
-                        : 'bg-gradient-to-r from-transparent to-sky-300/70'
-                    }`}
-                  />
-                  <p
-                    className={`font-display text-sm sm:text-base font-semibold tracking-wider whitespace-nowrap ${
-                      hud.bannerText.includes('Guardião') || hud.bannerText.includes('Alerta')
-                        ? 'text-amber-200'
-                        : 'text-slate-100'
-                    }`}
-                  >
-                    {hud.bannerText}
-                  </p>
-                  <span
-                    aria-hidden="true"
-                    className={`h-px w-6 ${
-                      hud.bannerText.includes('Guardião') || hud.bannerText.includes('Alerta')
-                        ? 'bg-gradient-to-l from-transparent to-orange-400/80'
-                        : 'bg-gradient-to-l from-transparent to-sky-300/70'
-                    }`}
-                  />
+                <div className="combo-broken-shake flex flex-col items-center text-center select-none px-4">
+                  <span className="font-display text-xl sm:text-3xl font-extrabold tracking-widest uppercase text-red-500 drop-shadow-[0_3px_0_rgba(5,7,13,0.98)]">
+                    Combo Quebrado!
+                  </span>
+                  <span className="mt-1 px-2.5 py-0.5 rounded bg-[#14060a]/85 border border-red-500/65 font-mono-num text-[11px] sm:text-xs font-bold text-red-200 shadow-[0_0_14px_rgba(239,68,68,0.45)]">
+                    Multiplicador ×{comboBrokenAlert.multiplier} perdido
+                  </span>
                 </div>
               </div>
             )}
 
-            {/* Top-Right Non-Blocking Stack: Achievement Notifications & Beginner Tips */}
+            {/* Top-Right Non-Blocking Stack: Story Details, Combo Counter, Toasts & Tips */}
             {!isTitle &&
-              (toasts.length > 0 || (phase === 'PLAYING' && hud.contextualTip && hud.wave <= 2)) && (
+              ((phase === 'PLAYING' && hud.mode === 'story' && hud.storyInfo) ||
+                (phase === 'PLAYING' && hud.comboCount > 0) ||
+                toasts.length > 0 ||
+                (phase === 'PLAYING' && hud.contextualTip && hud.wave <= 2)) && (
                 <div
                   aria-live="polite"
-                  className="pointer-events-none absolute top-3 right-3 z-20 flex flex-col items-end gap-2 max-w-[270px]"
+                  className="pointer-events-none absolute top-3 right-3 z-20 flex flex-col items-end gap-2 max-w-[260px]"
                 >
+                  {phase === 'PLAYING' && hud.mode === 'story' && hud.storyInfo && (
+                    <div className="w-full bg-[#05070d]/82 backdrop-blur-[2px] px-3 py-2 rounded-md border border-slate-700/75 text-left">
+                      <div className="text-[10px] font-display font-semibold tracking-wide text-amber-200/95 truncate">
+                        Cap. {hud.storyInfo.chapterNumber}/{hud.storyInfo.totalChapters} · {hud.storyInfo.chapterTitle}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-mono-num">
+                        <span className="font-display font-bold text-sky-200">
+                          Fase {hud.storyInfo.stageNumber}/{hud.storyInfo.totalStages}
+                        </span>
+                        {hud.storyInfo.puzzleTotal > 0 && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-600">
+                              ·
+                            </span>
+                            <span
+                              className={
+                                hud.storyInfo.puzzleComplete
+                                  ? 'text-emerald-300 font-semibold'
+                                  : 'text-amber-300 font-semibold'
+                              }
+                            >
+                              Enigma {hud.storyInfo.puzzleSolved}/{hud.storyInfo.puzzleTotal}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span
+                          className={
+                            hud.storyInfo.enemiesRemaining === 0
+                              ? 'text-emerald-300 font-semibold'
+                              : 'text-slate-200'
+                          }
+                        >
+                          Inimigos: {hud.storyInfo.enemiesRemaining}
+                        </span>
+                        {hud.storyInfo.checkpointActive && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-600">
+                              ·
+                            </span>
+                            <span className="text-amber-300 font-semibold">Checkpoint</span>
+                          </>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[10px] leading-snug text-slate-300">
+                        {hud.storyInfo.portalOpen ? (
+                          <span className="text-sky-200 font-semibold">
+                            {hud.storyInfo.isBossStage
+                              ? hud.storyInfo.objectiveHint
+                              : 'Portal aberto! Entre no portal brilhante para avançar.'}
+                          </span>
+                        ) : (
+                          hud.storyInfo.objectiveHint
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {phase === 'PLAYING' && hud.comboCount > 0 && (
+                    <div
+                      aria-live="polite"
+                      className={`min-w-[156px] bg-[#05070d]/82 backdrop-blur-[2px] px-3 py-1.5 rounded-md border transition-colors duration-150 ${
+                        hud.comboMultiplier >= 3
+                          ? 'border-orange-400/80 shadow-[0_0_16px_rgba(251,146,60,0.28)]'
+                          : hud.comboMultiplier >= 2.5
+                            ? 'border-amber-400/70'
+                            : hud.comboMultiplier >= 1.5
+                              ? 'border-sky-400/60'
+                              : 'border-slate-700/75'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="font-display text-xs font-bold tracking-wide text-white">
+                          Combo {hud.comboCount}x
+                        </span>
+                        <span
+                          className={`font-mono-num text-xs font-bold ${
+                            hud.comboMultiplier >= 3
+                              ? 'text-orange-300'
+                              : hud.comboMultiplier >= 2.5
+                                ? 'text-amber-300'
+                                : hud.comboMultiplier >= 1.5
+                                  ? 'text-sky-300'
+                                  : 'text-slate-300'
+                          }`}
+                        >
+                          {hud.comboMultiplier > 1 ? `×${hud.comboMultiplier} Pontos` : '×1 Pontos'}
+                        </span>
+                      </div>
+                      <div className="mt-1 w-full h-1 bg-slate-900/90 rounded-xs overflow-hidden">
+                        <div
+                          className={`h-full transition-[width] duration-75 ${
+                            hud.comboMultiplier >= 3
+                              ? 'bg-orange-400'
+                              : hud.comboMultiplier >= 2.5
+                                ? 'bg-amber-300'
+                                : hud.comboMultiplier >= 1.5
+                                  ? 'bg-sky-300'
+                                  : 'bg-slate-400'
+                          }`}
+                          style={{ width: `${Math.round(hud.comboTimeRemaining * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {toasts.map((toast) => (
                     <div
                       key={toast.key}
-                      className="w-full flex items-center gap-3 bg-[#080d18]/95 border border-sky-400/55 rounded-md px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.85)]"
+                      className={`w-full flex items-center gap-3 bg-[#080d18]/95 border rounded-md px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.85)] ${
+                        toast.kind === 'charm' ? 'border-amber-300/70' : 'border-sky-400/55'
+                      }`}
                     >
-                      <PixelAchievementIcon id={toast.def.id} unlocked />
+                      {toast.kind === 'charm' ? (
+                        <PixelCharmIcon charm={toast.charm.id} active />
+                      ) : (
+                        <PixelAchievementIcon id={toast.def.id} unlocked />
+                      )}
                       <div className="min-w-0">
-                        <p className="text-[11px] font-medium text-sky-300 leading-tight">
-                          Conquista Desbloqueada
+                        <p
+                          className={`text-[11px] font-medium leading-tight ${
+                            toast.kind === 'charm' ? 'text-amber-300' : 'text-sky-300'
+                          }`}
+                        >
+                          {toast.kind === 'charm'
+                            ? `Amuleto Desbloqueado · Capítulo ${toast.chapterNumber}`
+                            : 'Conquista Desbloqueada'}
                         </p>
                         <p className="font-display text-xs font-bold text-white truncate">
-                          {toast.def.title}
+                          {toast.kind === 'charm' ? toast.charm.name : toast.def.title}
                         </p>
                         <p className="text-[11px] text-slate-300 leading-snug">
-                          {toast.def.description}
+                          {toast.kind === 'charm' ? toast.charm.bonus : toast.def.description}
                         </p>
                       </div>
                     </div>
@@ -1528,68 +2312,209 @@ export default function App() {
                 <div className="w-full max-w-sm max-h-full overflow-y-auto bg-[#080d18]/95 border border-slate-700/80 rounded-lg p-6 text-center shadow-2xl">
                   <h2 className="font-display text-2xl font-bold text-white mb-1">Jogo Pausado</h2>
                   <p className="text-xs text-slate-400 mb-5">
-                    {hud.totalWaves === null
-                      ? `Onda ${hud.wave} (${Math.round(hud.speedMultiplier * 100)}% Vel.) · ${hud.wavesSurvived} sobrevividas`
-                      : hud.mode === 'classic'
-                        ? `Onda ${hud.wave} de ${hud.totalWaves} · Agressividade ${Math.round(hud.speedMultiplier * 100)}%`
-                        : `Onda ${hud.wave} de ${hud.totalWaves} · ${hud.waveTitle}`}
+                    {hud.mode === 'story' && hud.storyInfo
+                      ? `Cap. ${hud.storyInfo.chapterNumber}/${hud.storyInfo.totalChapters} · Fase ${hud.storyInfo.stageNumber}/${hud.storyInfo.totalStages} · ${hud.storyInfo.title}`
+                      : hud.totalWaves === null
+                        ? `Onda ${hud.wave} (${Math.round(hud.speedMultiplier * 100)}% Vel.) · ${hud.wavesSurvived} sobrevividas`
+                        : hud.mode === 'classic'
+                          ? `Onda ${hud.wave} de ${hud.totalWaves} · Agressividade ${Math.round(hud.speedMultiplier * 100)}%`
+                          : `Onda ${hud.wave} de ${hud.totalWaves} · ${hud.waveTitle}`}
                   </p>
 
                   <div className="flex flex-col gap-2 mb-4">
-                    <button
-                      type="button"
-                      onClick={togglePause}
-                      className="w-full py-2 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      Retomar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startGame()}
-                      className="w-full py-2 rounded-md bg-slate-800 text-slate-200 font-medium text-sm border border-slate-700 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      Reiniciar Arena
-                    </button>
+                    {pauseMainItems.map((item, idx) => {
+                      const selected = pauseCursor === idx;
+                      const baseStyle =
+                        item.variant === 'primary'
+                          ? 'bg-slate-100 text-slate-950 font-semibold hover:bg-sky-200'
+                          : item.variant === 'amber'
+                            ? 'bg-amber-300/95 text-slate-950 font-semibold hover:bg-amber-200'
+                            : item.variant === 'secondary'
+                              ? 'bg-slate-800 text-slate-200 font-medium border border-slate-700 hover:bg-slate-700'
+                              : 'bg-[#050811] text-slate-300 font-medium border border-slate-800 hover:border-slate-600 hover:text-white';
+                      const selectedRing = selected
+                        ? item.variant === 'primary' || item.variant === 'amber'
+                          ? 'ring-2 ring-sky-400 shadow-[0_0_16px_rgba(125,211,252,0.35)]'
+                          : 'ring-2 ring-sky-300 border-sky-300/80 text-white shadow-[0_0_14px_rgba(125,211,252,0.22)]'
+                        : '';
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onMouseEnter={() => {
+                            if (pauseCursor !== idx) {
+                              setPauseCursor(idx);
+                            }
+                          }}
+                          onClick={item.action}
+                          className={`w-full py-2 px-3 rounded-md text-sm transition-all cursor-pointer whitespace-nowrap flex items-center justify-center gap-2 ${baseStyle} ${selectedRing}`}
+                        >
+                          {selected && (
+                            <span
+                              aria-hidden="true"
+                              className={`w-1.5 h-1.5 rotate-45 shrink-0 ${
+                                item.variant === 'primary' || item.variant === 'amber'
+                                  ? 'bg-slate-950'
+                                  : 'bg-sky-300'
+                              }`}
+                            />
+                          )}
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400 pt-2.5 border-t border-slate-800">
+                    {pauseQuickToggles.map((item, qIdx) => {
+                      const idx = pauseMainItems.length + qIdx;
+                      const selected = pauseCursor === idx;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onMouseEnter={() => {
+                            if (pauseCursor !== idx) {
+                              setPauseCursor(idx);
+                            }
+                          }}
+                          onClick={item.action}
+                          className={`px-2 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                            selected
+                              ? 'bg-slate-800 text-sky-200 ring-1 ring-sky-300/80'
+                              : 'hover:text-white'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {connectedGamepad && settings.gamepadEnabled && (
+                    <p className="mt-3 text-[10px] text-slate-400">
+                      D-Pad / Analógico: Navegar · ✕: Confirmar · ○ / Options: Retomar
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Interactive Near-Campfire Floating Prompt */}
+            {phase === 'PLAYING' && hud.mode === 'story' && hud.storyInfo?.nearCampfire && (
+              <div
+                className={`absolute left-1/2 -translate-x-1/2 z-20 ${
+                  showTouchControls ? 'bottom-28 sm:bottom-4' : 'bottom-4'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playMenuConfirm();
+                    engineRef.current?.openCampfireMenu();
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-[#080d18]/92 border border-amber-400/75 text-amber-200 text-xs font-semibold shadow-[0_0_20px_rgba(251,191,36,0.28)] hover:bg-amber-950/75 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Flame className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Fogueira · Trocar Amuletos [↑]</span>
+                </button>
+              </div>
+            )}
+
+            {/* CAMPFIRE CHARM-SWAP OVERLAY (Opened optionally at the in-world campfire) */}
+            {phase === 'CAMPFIRE' && hud.campfireInfo && (
+              <div className="absolute inset-0 bg-[#05070d]/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4">
+                <div className="w-full max-w-2xl max-h-full overflow-y-auto bg-[#080d18]/92 border border-amber-400/45 rounded-lg p-4 sm:p-5 shadow-[0_24px_64px_rgba(0,0,0,0.9)]">
+                  <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-widest uppercase text-amber-300 mb-1">
+                        <Flame className="w-3.5 h-3.5 text-orange-400" />
+                        <span>Fogueira · Capítulo {hud.campfireInfo.clearedChapter}</span>
+                      </div>
+                      <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                        Trocar Amuletos
+                      </h2>
+                      <p className="text-xs text-slate-300 mt-0.5">
+                        Escolha um amuleto desbloqueado antes de subir até o portal. A fogueira não restaura vida.
+                      </p>
+                    </div>
+                    <div className="px-3 py-1.5 rounded-md bg-[#050811]/90 border border-slate-800 text-right shrink-0">
+                      <div className="text-[10px] text-slate-400">Portal superior</div>
+                      <div className="font-display text-xs font-semibold text-sky-200">
+                        Cap. {hud.campfireInfo.nextChapter} · {hud.campfireInfo.nextChapterTitle}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4">
+                    {CHARMS_CATALOG.map((c, idx) => {
+                      const unlocked = Boolean(unlockedCharms[c.id]);
+                      const active = unlocked && safeActiveCharmId === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          disabled={!unlocked}
+                          onClick={() => {
+                            if (!unlocked) return;
+                            sound.playMenuConfirm();
+                            setRunConfig((prev) => ({ ...prev, charm: c.id }));
+                            engineRef.current?.setEquippedCharmInCampfire(c.id);
+                          }}
+                          className={`text-left p-3 rounded-lg border transition-colors flex items-start gap-3 ${
+                            !unlocked
+                              ? 'bg-[#060911]/85 border-slate-800/80 text-slate-400 opacity-65 cursor-not-allowed'
+                              : active
+                                ? 'bg-slate-800/85 border-amber-300/80 text-white shadow-[0_0_20px_rgba(251,191,36,0.16)] cursor-pointer'
+                                : 'bg-[#050811]/85 border-slate-800 text-slate-300 hover:border-slate-600 cursor-pointer'
+                          }`}
+                        >
+                          <div className={unlocked ? '' : 'grayscale opacity-35'}>
+                            <PixelCharmIcon charm={c.id} active={active} delayMs={idx * 450} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2 mb-0.5">
+                              <span className="font-display text-sm font-bold truncate">
+                                {c.name}
+                              </span>
+                              <span
+                                className={`text-[11px] whitespace-nowrap ${
+                                  !unlocked
+                                    ? 'text-slate-500'
+                                    : active
+                                      ? 'text-amber-300 font-semibold'
+                                      : 'text-sky-200'
+                                }`}
+                              >
+                                {!unlocked ? 'Bloqueado' : active ? 'Equipado' : c.bonus}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-300 leading-snug">
+                              {unlocked ? c.desc : c.unlockHint}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-800/90">
                     <button
                       type="button"
                       onClick={returnToMenu}
-                      className="w-full py-2 rounded-md bg-[#050811] text-slate-300 font-medium text-sm border border-slate-800 hover:border-slate-600 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                      className="px-4 py-2 rounded-md bg-slate-900 text-slate-300 font-medium text-xs sm:text-sm border border-slate-800 hover:border-slate-600 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                     >
                       Menu Principal
                     </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-400 pt-2 border-t border-slate-800">
                     <button
                       type="button"
-                      onClick={toggleMute}
-                      className="hover:text-white transition-colors cursor-pointer"
+                      onClick={() => {
+                        sound.playMenuConfirm();
+                        engineRef.current?.closeCampfireMenu();
+                      }}
+                      className="px-5 py-2.5 rounded-md bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shadow-[0_0_20px_rgba(251,191,36,0.28)]"
                     >
-                      Som: {settings.muted ? 'Mudo' : 'Ligado'}
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={toggleMusic}
-                      className="hover:text-white transition-colors cursor-pointer"
-                    >
-                      Música: {settings.musicEnabled ? 'Lig.' : 'Desl.'}
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={toggleScreenShake}
-                      className="hover:text-white transition-colors cursor-pointer"
-                    >
-                      Tremor: {settings.screenShake ? 'Sim' : 'Não'}
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={cycleTouchControlsMode}
-                      className="hover:text-white transition-colors cursor-pointer"
-                    >
-                      Tela: {settings.touchControlsMode === 'auto' ? 'Auto' : settings.touchControlsMode === 'on' ? 'Sim' : 'Não'}
+                      Fechar Fogueira
                     </button>
                   </div>
                 </div>
@@ -1605,10 +2530,18 @@ export default function App() {
                       phase === 'VICTORY' ? 'text-sky-300' : 'text-orange-400'
                     }`}
                   >
-                    {phase === 'VICTORY' ? 'ENCROZAS PURIFICADAS' : 'CASCA ESTILHAÇADA'}
+                    {phase === 'VICTORY'
+                      ? hud.mode === 'story'
+                        ? 'DA PROFUNDEZA À SUPERFÍCIE'
+                        : 'ENCROZAS PURIFICADAS'
+                      : 'CASCA ESTILHAÇADA'}
                   </p>
                   <h2 className="font-display text-2xl sm:text-3xl font-bold text-white mb-2">
-                    {phase === 'VICTORY' ? 'Vitória no Abismo' : 'Fim de Jogo'}
+                    {phase === 'VICTORY'
+                      ? hud.mode === 'story'
+                        ? 'Jornada Concluída!'
+                        : 'Vitória no Abismo'
+                      : 'Fim de Jogo'}
                   </h2>
                   <p className="text-xs text-slate-400 mb-4">
                     {activeModeObj.name} · {activeCharmObj.name}
@@ -1646,22 +2579,53 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => startGame()}
-                      className="px-5 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
-                    >
-                      Jogar Novamente
-                    </button>
-                    <button
-                      type="button"
-                      onClick={returnToMenu}
-                      className="px-5 py-2.5 rounded-md bg-slate-800 text-slate-200 font-medium text-sm border border-slate-700 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      Menu Principal
-                    </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    {endScreenItems.map((item, idx) => {
+                      const selected = endScreenCursor === idx;
+                      const baseStyle =
+                        item.variant === 'amber'
+                          ? 'px-5 bg-amber-300 text-slate-950 font-bold hover:bg-amber-200 shadow-[0_0_20px_rgba(251,191,36,0.28)]'
+                          : item.variant === 'primary'
+                            ? 'px-5 bg-slate-100 text-slate-950 font-semibold hover:bg-sky-200'
+                            : 'px-4 bg-slate-800 text-slate-200 font-medium border border-slate-700 hover:bg-slate-700';
+                      const selectedRing = selected
+                        ? item.variant === 'amber' || item.variant === 'primary'
+                          ? 'ring-2 ring-sky-400 shadow-[0_0_18px_rgba(125,211,252,0.35)]'
+                          : 'ring-2 ring-sky-300 border-sky-300/80 text-white shadow-[0_0_14px_rgba(125,211,252,0.22)]'
+                        : '';
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onMouseEnter={() => {
+                            if (endScreenCursor !== idx) {
+                              setEndScreenCursor(idx);
+                            }
+                          }}
+                          onClick={item.action}
+                          className={`py-2.5 rounded-md text-sm transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-2 ${baseStyle} ${selectedRing}`}
+                        >
+                          {selected && (
+                            <span
+                              aria-hidden="true"
+                              className={`w-1.5 h-1.5 rotate-45 shrink-0 ${
+                                item.variant === 'amber' || item.variant === 'primary'
+                                  ? 'bg-slate-950'
+                                  : 'bg-sky-300'
+                              }`}
+                            />
+                          )}
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  {connectedGamepad && settings.gamepadEnabled && (
+                    <p className="mt-3 text-[10px] text-slate-400">
+                      D-Pad / Analógico: Selecionar · ✕: Confirmar · ○: Menu
+                    </p>
+                  )}
                 </div>
               </div>
             )}
@@ -1830,12 +2794,13 @@ export default function App() {
       {/* FULL-SCREEN TITLE MENU OVERLAY */}
       {isTitle && (
         <div
-          className={`fixed inset-0 z-30 flex flex-col justify-between overflow-y-auto px-5 py-3.5 sm:px-8 sm:py-5 transition-opacity duration-500 ease-out motion-reduce:transition-none ${
+          ref={titleOverlayRef}
+          className={`fixed inset-0 z-30 flex flex-col justify-between overflow-y-auto px-5 py-3.5 sm:px-8 sm:py-5 backdrop-blur-[2px] transition-opacity duration-500 ease-out motion-reduce:transition-none ${
             titleVisible ? 'opacity-100' : 'opacity-0'
           }`}
           style={{
             background:
-              'radial-gradient(circle at 50% 42%, rgba(8, 13, 24, 0.62) 0%, rgba(5, 7, 13, 0.88) 70%, rgba(3, 5, 10, 0.96) 100%)',
+              'radial-gradient(circle at 50% 42%, rgba(4, 6, 12, 0.84) 0%, rgba(3, 5, 10, 0.93) 68%, rgba(2, 4, 8, 0.98) 100%)',
           }}
         >
           {/* Top-right sound button & active setup line */}
@@ -1871,7 +2836,7 @@ export default function App() {
               type="button"
               onClick={toggleMute}
               aria-label={settings.muted ? 'Ativar som' : 'Silenciar som'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/80 border border-slate-700/70 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
             >
               {settings.muted ? (
                 <VolumeX className="w-3.5 h-3.5" />
@@ -1885,7 +2850,7 @@ export default function App() {
           {/* Center Monumental Title & Navigation */}
           <div className="my-auto py-2 flex flex-col items-center justify-center w-full">
             {menuView === 'main' && (
-              <div className="w-full max-w-lg text-center">
+              <div className="w-full max-w-xl text-center">
                 <div
                   className={`transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
                     menuEntered
@@ -1936,8 +2901,8 @@ export default function App() {
                           onClick={startItem.action}
                           className={`w-full flex items-center justify-center gap-3 px-6 py-2.5 rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
                             selected
-                              ? 'text-white scale-[1.02] bg-slate-800/65 border border-sky-300/70 shadow-[0_0_24px_rgba(125,211,252,0.16)]'
-                              : 'text-slate-100 bg-[#080d18]/80 border border-slate-700/80 hover:text-white hover:border-slate-500'
+                              ? 'text-white scale-[1.02] bg-slate-800/85 border border-sky-300/75 shadow-[0_0_24px_rgba(125,211,252,0.18)]'
+                              : 'text-slate-100 bg-[#070b15]/92 border border-slate-700/80 hover:text-white hover:border-slate-500'
                           }`}
                         >
                           <span
@@ -1961,13 +2926,17 @@ export default function App() {
                   })()}
 
                   <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {mainMenuItems.slice(1).map((item, offsetIdx) => {
+                    {mainMenuItems.slice(1).map((item, offsetIdx, arr) => {
                       const idx = offsetIdx + 1;
                       const selected = idx === menuCursor;
+                      const isTrailingOdd =
+                        offsetIdx === arr.length - 1 && arr.length % 2 === 1;
                       return (
                         <div
                           key={item.id}
                           className={`transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+                            isTrailingOdd ? 'sm:col-span-2' : ''
+                          } ${
                             menuEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
                           }`}
                           style={{ transitionDelay: `${240 + offsetIdx * 45}ms` }}
@@ -1983,8 +2952,8 @@ export default function App() {
                             onClick={item.action}
                             className={`w-full flex items-center justify-between gap-2 px-4 py-2 rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
                               selected
-                                ? 'text-white bg-slate-800/55 border border-slate-500/80 shadow-[0_0_20px_rgba(125,211,252,0.12)]'
-                                : 'text-slate-300/90 bg-[#080d18]/70 border border-slate-800/80 hover:text-white hover:border-slate-700'
+                                ? 'text-white bg-slate-800/85 border border-sky-300/60 shadow-[0_0_20px_rgba(125,211,252,0.14)]'
+                                : 'text-slate-300/95 bg-[#070b15]/90 border border-slate-800/85 hover:text-white hover:border-slate-600'
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
@@ -2037,17 +3006,28 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                  {MODES.map((m) => {
+                  {MODES.map((m, idx) => {
                     const active = runConfig.mode === m.id;
+                    const focused = subMenuCursor === idx;
+                    const isStory = m.id === 'story';
                     return (
                       <button
                         key={m.id}
                         type="button"
+                        data-submenu-active={focused ? 'true' : undefined}
+                        onMouseEnter={() => setSubMenuCursor(idx)}
                         onClick={() => {
                           sound.playMenuConfirm();
+                          setSubMenuCursor(idx);
                           setRunConfig((prev) => ({ ...prev, mode: m.id }));
                         }}
-                        className={`text-left p-4 rounded-lg border transition-colors cursor-pointer flex flex-col justify-between ${
+                        className={`text-left p-4 rounded-lg border transition-all cursor-pointer flex flex-col justify-between ${
+                          isStory ? 'sm:col-span-2' : ''
+                        } ${
+                          focused
+                            ? 'ring-2 ring-sky-300 border-sky-300/90 shadow-[0_0_24px_rgba(125,211,252,0.2)]'
+                            : ''
+                        } ${
                           active
                             ? 'bg-slate-800/80 border-sky-300/80 text-white shadow-[0_0_24px_rgba(125,211,252,0.12)]'
                             : 'bg-[#080d18]/85 border-slate-800 text-slate-300 hover:border-slate-600'
@@ -2055,7 +3035,15 @@ export default function App() {
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="font-display text-base sm:text-lg font-bold">{m.name}</span>
+                            <span className="font-display text-base sm:text-lg font-bold flex items-center gap-2">
+                              {focused && (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-1.5 h-1.5 rotate-45 bg-sky-300 shrink-0"
+                                />
+                              )}
+                              <span>{m.name}</span>
+                            </span>
                             <span className="text-xs text-sky-200 shrink-0">
                               {active ? 'Ativo' : 'Escolher'}
                             </span>
@@ -2068,14 +3056,47 @@ export default function App() {
                   })}
                 </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => startGame()}
-                    className="px-6 py-2 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Iniciar Jogo
-                  </button>
+                <div className="flex flex-wrap items-center justify-end gap-2.5">
+                  {runConfig.mode === 'story' && storyCheckpoint ? (
+                    <>
+                      <button
+                        type="button"
+                        data-submenu-active={subMenuCursor === MODES.length ? 'true' : undefined}
+                        onMouseEnter={() => setSubMenuCursor(MODES.length)}
+                        onClick={() => startGame()}
+                        className={`px-4 py-2 rounded-md bg-slate-800 text-slate-200 font-medium text-sm border border-slate-700 hover:bg-slate-700 transition-all cursor-pointer whitespace-nowrap ${
+                          subMenuCursor === MODES.length ? 'ring-2 ring-sky-300' : ''
+                        }`}
+                      >
+                        Nova História (Cap. 1)
+                      </button>
+                      <button
+                        type="button"
+                        data-submenu-active={
+                          subMenuCursor === MODES.length + 1 ? 'true' : undefined
+                        }
+                        onMouseEnter={() => setSubMenuCursor(MODES.length + 1)}
+                        onClick={continueFromCheckpoint}
+                        className={`px-6 py-2 rounded-md bg-amber-300 text-slate-950 font-bold text-sm hover:bg-amber-200 transition-all cursor-pointer whitespace-nowrap shadow-[0_0_20px_rgba(251,191,36,0.22)] ${
+                          subMenuCursor === MODES.length + 1 ? 'ring-2 ring-sky-400' : ''
+                        }`}
+                      >
+                        Continuar Checkpoint (Cap. {storyCheckpoint.chapterIndex + 1})
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      data-submenu-active={subMenuCursor === MODES.length ? 'true' : undefined}
+                      onMouseEnter={() => setSubMenuCursor(MODES.length)}
+                      onClick={() => startGame()}
+                      className={`px-6 py-2 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-all cursor-pointer whitespace-nowrap ${
+                        subMenuCursor === MODES.length ? 'ring-2 ring-sky-400' : ''
+                      }`}
+                    >
+                      Iniciar Jogo
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -2088,13 +3109,14 @@ export default function App() {
                       Amuletos
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-                      Equipe um amuleto para alterar seus atributos na arena.
+                      Equipe um amuleto desbloqueado ({unlockedCharmsCount}/{CHARMS_CATALOG.length}). Conclua o Modo História para liberar os demais.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
                       sound.playMenuMove();
+                      setConfirmResetCharms(false);
                       setMenuView('main');
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
@@ -2105,47 +3127,117 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                  {CHARMS.map((c, idx) => {
-                    const active = runConfig.charm === c.id;
+                  {CHARMS_CATALOG.map((c, idx) => {
+                    const unlocked = Boolean(unlockedCharms[c.id]);
+                    const active = unlocked && safeActiveCharmId === c.id;
+                    const focused = subMenuCursor === idx;
                     return (
                       <button
                         key={c.id}
                         type="button"
+                        aria-disabled={!unlocked}
+                        data-submenu-active={focused ? 'true' : undefined}
+                        onMouseEnter={() => setSubMenuCursor(idx)}
                         onClick={() => {
+                          setSubMenuCursor(idx);
+                          if (!unlocked) {
+                            sound.playWallHit();
+                            return;
+                          }
                           sound.playMenuConfirm();
                           setRunConfig((prev) => ({ ...prev, charm: c.id }));
                         }}
-                        className={`text-left p-4 rounded-lg border transition-colors cursor-pointer flex items-start gap-3.5 ${
-                          active
-                            ? 'bg-slate-800/80 border-sky-300/80 text-white shadow-[0_0_24px_rgba(125,211,252,0.12)]'
-                            : 'bg-[#080d18]/85 border-slate-800 text-slate-300 hover:border-slate-600'
+                        className={`text-left p-4 rounded-lg border transition-all flex items-start gap-3.5 ${
+                          focused ? 'ring-2 ring-sky-300 border-sky-300/90' : ''
+                        } ${
+                          !unlocked
+                            ? 'bg-[#060911]/85 border-slate-800/80 text-slate-400 opacity-75 cursor-not-allowed'
+                            : active
+                              ? 'bg-slate-800/80 border-sky-300/80 text-white shadow-[0_0_24px_rgba(125,211,252,0.12)] cursor-pointer'
+                              : 'bg-[#080d18]/85 border-slate-800 text-slate-300 hover:border-slate-600 cursor-pointer'
                         }`}
                       >
-                        <PixelCharmIcon charm={c.id} active={active} delayMs={idx * 450} />
+                        <div className={unlocked ? '' : 'grayscale opacity-35'}>
+                          <PixelCharmIcon charm={c.id} active={active} delayMs={idx * 450} />
+                        </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="font-display text-base font-bold">{c.name}</span>
-                            <span className="text-xs text-sky-200 whitespace-nowrap">
-                              {active ? 'Equipado' : c.bonus}
+                            <span className="font-display text-base font-bold flex items-center gap-1.5">
+                              {focused && (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-1.5 h-1.5 rotate-45 bg-sky-300 shrink-0"
+                                />
+                              )}
+                              <span>{c.name}</span>
+                            </span>
+                            <span
+                              className={`text-xs whitespace-nowrap ${
+                                unlocked ? 'text-sky-200' : 'text-amber-300/90 font-medium'
+                              }`}
+                            >
+                              {!unlocked ? 'Bloqueado' : active ? 'Equipado' : c.bonus}
                             </span>
                           </div>
                           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                            {c.desc}
+                            {unlocked ? c.desc : c.unlockHint}
                           </p>
+                          {!unlocked && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Efeito: {c.bonus}
+                            </p>
+                          )}
                         </div>
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-xs text-slate-400">
-                    Amuleto atual: <strong className="text-slate-200">{activeCharmObj.name}</strong>
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      data-submenu-active={
+                        subMenuCursor === CHARMS_CATALOG.length ? 'true' : undefined
+                      }
+                      onMouseEnter={() => setSubMenuCursor(CHARMS_CATALOG.length)}
+                      onClick={() => {
+                        if (!confirmResetCharms) {
+                          sound.playMenuMove();
+                          setConfirmResetCharms(true);
+                          return;
+                        }
+                        sound.playMenuConfirm();
+                        const fresh = resetUnlockedCharms();
+                        unlockedCharmsRef.current = fresh;
+                        setUnlockedCharms(fresh);
+                        setRunConfig((prev) => ({ ...prev, charm: 'longnail' }));
+                        setConfirmResetCharms(false);
+                      }}
+                      className={`px-3.5 py-2 rounded-md text-xs font-medium border transition-all cursor-pointer whitespace-nowrap ${
+                        subMenuCursor === CHARMS_CATALOG.length ? 'ring-2 ring-sky-300' : ''
+                      } ${
+                        confirmResetCharms
+                          ? 'bg-red-950/80 border-red-500/70 text-red-200 hover:bg-red-900/80'
+                          : 'bg-[#080d18]/90 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                      }`}
+                    >
+                      {confirmResetCharms ? 'Confirmar Reinício?' : 'Reiniciar Amuletos'}
+                    </button>
+                    <span className="text-xs text-slate-400">
+                      Equipado: <strong className="text-slate-200">{activeCharmObj.name}</strong>
+                    </span>
+                  </div>
                   <button
                     type="button"
+                    data-submenu-active={
+                      subMenuCursor === CHARMS_CATALOG.length + 1 ? 'true' : undefined
+                    }
+                    onMouseEnter={() => setSubMenuCursor(CHARMS_CATALOG.length + 1)}
                     onClick={() => startGame()}
-                    className="px-6 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`px-6 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-all cursor-pointer whitespace-nowrap ${
+                      subMenuCursor === CHARMS_CATALOG.length + 1 ? 'ring-2 ring-sky-400' : ''
+                    }`}
                   >
                     Iniciar Jogo
                   </button>
@@ -2246,6 +3338,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-4">
                   <button
                     type="button"
+                    onMouseEnter={() => setSubMenuCursor(0)}
                     onClick={() => {
                       if (!confirmResetAchievements) {
                         sound.playMenuMove();
@@ -2258,7 +3351,9 @@ export default function App() {
                       setAchievements(fresh);
                       setConfirmResetAchievements(false);
                     }}
-                    className={`px-4 py-2 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-4 py-2 rounded-md text-xs font-medium border transition-all cursor-pointer whitespace-nowrap ${
+                      subMenuCursor === 0 ? 'ring-2 ring-sky-300' : ''
+                    } ${
                       confirmResetAchievements
                         ? 'bg-red-950/80 border-red-500/70 text-red-200 hover:bg-red-900/80'
                         : 'bg-[#080d18]/90 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
@@ -2269,8 +3364,11 @@ export default function App() {
 
                   <button
                     type="button"
+                    onMouseEnter={() => setSubMenuCursor(1)}
                     onClick={() => startGame()}
-                    className="px-6 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`px-6 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-all cursor-pointer whitespace-nowrap ${
+                      subMenuCursor === 1 ? 'ring-2 ring-sky-400' : ''
+                    }`}
                   >
                     Iniciar Jogo
                   </button>
@@ -2353,7 +3451,11 @@ export default function App() {
                             : 'bg-[#080d18]/75 border-slate-800/90 text-slate-400'
                         }`}
                       >
-                        <PixelCreaturePreview spriteKey={entry.spriteKey} unlocked={unlocked} />
+                        <PixelCreaturePreview
+                          kind={entry.kind}
+                          spriteKey={entry.spriteKey}
+                          unlocked={unlocked}
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2 mb-0.5">
                             <span className="font-display text-sm sm:text-base font-bold truncate">
@@ -2429,6 +3531,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-4">
                   <button
                     type="button"
+                    onMouseEnter={() => setSubMenuCursor(0)}
                     onClick={() => {
                       if (!confirmResetBestiary) {
                         sound.playMenuMove();
@@ -2441,7 +3544,9 @@ export default function App() {
                       setBestiary(fresh);
                       setConfirmResetBestiary(false);
                     }}
-                    className={`px-4 py-2 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-4 py-2 rounded-md text-xs font-medium border transition-all cursor-pointer whitespace-nowrap ${
+                      subMenuCursor === 0 ? 'ring-2 ring-sky-300' : ''
+                    } ${
                       confirmResetBestiary
                         ? 'bg-red-950/80 border-red-500/70 text-red-200 hover:bg-red-900/80'
                         : 'bg-[#080d18]/90 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
@@ -2452,13 +3557,28 @@ export default function App() {
 
                   <button
                     type="button"
+                    onMouseEnter={() => setSubMenuCursor(1)}
                     onClick={() => startGame()}
-                    className="px-6 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+                    className={`px-6 py-2.5 rounded-md bg-slate-100 text-slate-950 font-semibold text-sm hover:bg-sky-200 transition-all cursor-pointer whitespace-nowrap ${
+                      subMenuCursor === 1 ? 'ring-2 ring-sky-400' : ''
+                    }`}
                   >
                     Iniciar Jogo
                   </button>
                 </div>
               </div>
+            )}
+
+            {menuView === 'gallery' && (
+              <GalleryView
+                bestiary={bestiary}
+                navRef={galleryNavRef}
+                onBack={() => {
+                  sound.playMenuMove();
+                  setMenuView('main');
+                }}
+                onStartGame={() => startGame()}
+              />
             )}
 
             {menuView === 'controls' && (
@@ -2621,103 +3741,52 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-col gap-2.5">
-                  <button
-                    type="button"
-                    onClick={toggleGamepad}
-                    className="w-full flex items-center justify-between gap-3 px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <div className="text-left">
-                      <div className="text-slate-100 font-medium">Controle Bluetooth / USB</div>
-                      <div className="text-[11px] text-slate-400">
-                        {connectedGamepad
-                          ? `Detectado: ${connectedGamepad.label}`
-                          : 'PS4 DualShock 4, Xbox ou padrão'}
-                      </div>
-                    </div>
-                    <span className={settings.gamepadEnabled ? 'text-sky-200' : 'text-slate-400'}>
-                      {settings.gamepadEnabled ? 'Ativado' : 'Desativado'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={cycleTouchControlsMode}
-                    className="w-full flex items-center justify-between gap-3 px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <div className="text-left">
-                      <div className="text-slate-100 font-medium">Botões na Tela (Celular)</div>
-                      <div className="text-[11px] text-slate-400">
-                        Direcional e botões de ação sobre a arena
-                      </div>
-                    </div>
-                    <span
-                      className={
-                        settings.touchControlsMode === 'off' ? 'text-slate-400' : 'text-sky-200'
-                      }
-                    >
-                      {touchModeLabel}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleMusic}
-                    className="w-full flex items-center justify-between gap-3 px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <div className="text-left">
-                      <div className="text-slate-100 font-medium">Música de Fundo</div>
-                      <div className="text-[11px] text-slate-400">
-                        Trilha sonora orquestral contínua na arena
-                      </div>
-                    </div>
-                    <span className={settings.musicEnabled ? 'text-sky-200' : 'text-slate-400'}>
-                      {settings.musicEnabled ? 'Ativada' : 'Desativada'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    className="w-full flex items-center justify-between px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <span className="text-slate-100 font-medium">Áudio Geral (Som e Música)</span>
-                    <span className={settings.muted ? 'text-slate-400' : 'text-sky-200'}>
-                      {settings.muted ? 'Silenciado' : 'Ativado'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleScreenShake}
-                    className="w-full flex items-center justify-between px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <span className="text-slate-100 font-medium">Tremor de Tela</span>
-                    <span className={settings.screenShake ? 'text-sky-200' : 'text-slate-400'}>
-                      {settings.screenShake ? 'Ativado' : 'Desativado'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleScanlines}
-                    className="w-full flex items-center justify-between px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <span className="text-slate-100 font-medium">Linhas Retrô (CRT)</span>
-                    <span className={settings.scanlines ? 'text-sky-200' : 'text-slate-400'}>
-                      {settings.scanlines ? 'Ativado' : 'Desativado'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleBeginnerTips}
-                    className="w-full flex items-center justify-between px-5 py-3.5 rounded-lg bg-[#080d18]/90 border border-slate-800 hover:border-slate-600 text-sm cursor-pointer transition-colors"
-                  >
-                    <span className="text-slate-100 font-medium">Dicas para Iniciantes</span>
-                    <span className={settings.beginnerTips ? 'text-sky-200' : 'text-slate-400'}>
-                      {settings.beginnerTips ? 'Ativado' : 'Desativado'}
-                    </span>
-                  </button>
+                  {optionsItems.map((item, idx) => {
+                    const selected = subMenuCursor === idx;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-submenu-active={selected ? 'true' : undefined}
+                        onMouseEnter={() => {
+                          if (subMenuCursor !== idx) {
+                            setSubMenuCursor(idx);
+                          }
+                        }}
+                        onClick={() => {
+                          setSubMenuCursor(idx);
+                          item.action();
+                        }}
+                        className={`w-full flex items-center justify-between gap-3 px-5 py-3.5 rounded-lg border text-sm cursor-pointer transition-all ${
+                          selected
+                            ? 'bg-slate-800/80 border-sky-300/85 ring-1 ring-sky-300/60 shadow-[0_0_20px_rgba(125,211,252,0.14)]'
+                            : 'bg-[#080d18]/90 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="text-left flex items-center gap-2.5 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className={`w-1.5 h-1.5 rotate-45 shrink-0 transition-opacity ${
+                              selected ? 'bg-sky-300 opacity-100' : 'opacity-0'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-slate-100 font-medium">{item.title}</div>
+                            {item.subtitle && (
+                              <div className="text-[11px] text-slate-400">{item.subtitle}</div>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 ${
+                            item.active ? 'text-sky-200 font-medium' : 'text-slate-400'
+                          }`}
+                        >
+                          {item.value}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2735,80 +3804,12 @@ export default function App() {
                 ? 'Setas / Analógico para navegar · Enter / ✕ para confirmar'
                 : 'Setas / WASD para navegar · Enter para confirmar'
               : connectedGamepad
-                ? 'Esc / ○ para voltar ao menu principal'
-                : 'Esc para voltar ao menu principal'}
+                ? 'Setas / Analógico para navegar · ✕ para selecionar · ○ / Esc para voltar'
+                : 'Setas / WASD para navegar · Enter para selecionar · Esc para voltar'}
           </div>
         </div>
       )}
 
-      {/* Bottom Controls Legend (Desktop Gameplay when touch overlay is off) */}
-      {!isTitle && !showTouchControls && (
-        <footer className="shrink-0 h-11 px-4 border-t border-slate-800/80 bg-[#080c16] flex items-center justify-center z-10">
-          <div className="hidden md:flex items-center gap-3 text-xs text-slate-400 whitespace-nowrap">
-            {connectedGamepad && settings.gamepadEnabled ? (
-              <>
-                <span className="text-sky-300 font-medium">{connectedGamepad.label}:</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">Analógico / D-Pad</strong> Mover
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">✕ / A</strong> Pular
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">□ / R1</strong> Ferrão
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">R2 / L1</strong> Dash
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">○</strong> Curar
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">△ / L2</strong> Alma
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  <strong className="text-slate-200 font-medium">Setas / WASD</strong> Mover e Mirar
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">Z / Espaço</strong> Pular (2x Duplo)
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">X / Clique</strong> Ferrão (Baixo no ar = Pogo)
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">Shift / C</strong> Dash
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">F</strong> Curar (33 Alma)
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <strong className="text-slate-200 font-medium">Q</strong> Alma Vingativa
-                </span>
-              </>
-            )}
-          </div>
-          <div className="flex md:hidden items-center gap-2 text-[11px] text-slate-400">
-            <span>
-              {connectedGamepad
-                ? `${connectedGamepad.label} ativo`
-                : 'Ative os botões na tela pelo botão Tela no topo'}
-            </span>
-          </div>
-        </footer>
-      )}
     </div>
   );
 }

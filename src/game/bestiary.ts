@@ -68,12 +68,42 @@ export const BESTIARY_ENTRIES: BestiaryEntryDef[] = [
   {
     kind: 'boss',
     name: 'Guardião da Encruzilhada',
-    habitat: 'Onda 3 · Chefe da Arena',
+    habitat: 'Arena · Capítulo 1 (Abismo)',
     description:
       'Colosso corrompido armado com uma maça pesada. Gera ondas de choque ao saltar e invoca chuva de orbes.',
     loreRequiredDefeats: 1,
     lore: 'Uma armadura cerimonial roubada por um verme frágil que ansiava por força para proteger seus iguais. O peso da carapaça de ferro esmaga a pedra, mas sua verdadeira fragilidade se revela quando o elmo vacila.',
     spriteKey: 'boss_idle',
+  },
+  {
+    kind: 'broken_vessel',
+    name: 'Receptáculo Quebrado',
+    habitat: 'Capítulo 2 · Cavernas da Infecção',
+    description:
+      'Casca partida tomada por esporos incandescentes. Ataca com investidas ágeis e erupções de orbes.',
+    loreRequiredDefeats: 1,
+    lore: 'Um irmão descartado nas profundezas cujo crânio rachado tornou-se berço para a infecção. Mesmo sem vontade própria, ainda empunha o ferrão com fúria frenética.',
+    spriteKey: 'bv_idle_1',
+  },
+  {
+    kind: 'nailmaster',
+    name: 'Irmãos do Ferrão',
+    habitat: 'Capítulo 3 · Santuário dos Mestres',
+    description:
+      'Dupla de mestres encapuzados (Oro e Mato) que coordenam cortes velozes, saltos giratórios e rajadas.',
+    loreRequiredDefeats: 1,
+    lore: 'Discípulos veteranos das artes ancestrais do ferrão. Unidos no santuário antes da ascensão, testam cada viajante com sincronia implacável de lâminas gêmeas.',
+    spriteKey: 'nm_idle_1',
+  },
+  {
+    kind: 'hollow_vessel',
+    name: 'Receptáculo Maculado',
+    habitat: 'Capítulo 4 · Ruínas da Superfície',
+    description:
+      'Guerreiro imponente de chifres ramificados que guarda a passagem final rumo à superfície.',
+    loreRequiredDefeats: 1,
+    lore: 'Ergue-se entre as ruínas banhadas pelo alvorecer, carregando um ferrão colossal e o fardo de uma praga antiga. Somente vencê-lo abre o caminho para o céu.',
+    spriteKey: 'hv_idle_1',
   },
 ];
 
@@ -91,6 +121,9 @@ export function createEmptyBestiaryStore(): BestiaryStore {
     aspid: { encountered: false, defeated: 0 },
     husk: { encountered: false, defeated: 0 },
     boss: { encountered: false, defeated: 0 },
+    broken_vessel: { encountered: false, defeated: 0 },
+    nailmaster: { encountered: false, defeated: 0 },
+    hollow_vessel: { encountered: false, defeated: 0 },
   };
 }
 
@@ -103,7 +136,16 @@ export function loadBestiaryStore(): BestiaryStore {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<BestiaryStore>;
-    const kinds: EnemyKind[] = ['crawlid', 'vengefly', 'aspid', 'husk', 'boss'];
+    const kinds: EnemyKind[] = [
+      'crawlid',
+      'vengefly',
+      'aspid',
+      'husk',
+      'boss',
+      'broken_vessel',
+      'nailmaster',
+      'hollow_vessel',
+    ];
     const result = createEmptyBestiaryStore();
     for (const k of kinds) {
       const rec = parsed[k];

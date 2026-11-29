@@ -1,10 +1,26 @@
 import { GameAchievementEvent } from './achievements';
-import { ARENA_HAZARDS, ARENA_PLATFORMS, LANTERN_POSITIONS, getArenaBackground } from './arena';
+import {
+  ARENA_HAZARDS,
+  ARENA_PLATFORMS,
+  LANTERN_POSITIONS,
+  buildStageBackground,
+  getArenaBackground,
+  getThemeAtmosphere,
+} from './arena';
 import { sound } from './audio';
 import { BestiaryEvent } from './bestiary';
+import { haptics } from './haptics';
 import { getSprites, SpriteSet } from './sprites';
 import {
+  STORY_CHAPTERS,
+  StoryChapterDef,
+  StoryPuzzleState,
+  StoryStageDef,
+} from './story';
+import {
   AmbientMote,
+  ChapterThemeId,
+  CharmId,
   ContextualTip,
   Enemy,
   EnemyKind,
@@ -12,14 +28,17 @@ import {
   GAME_WIDTH,
   GameMode,
   GamePhase,
+  Hazard,
   HudSnapshot,
   InputState,
   Particle,
+  Platform,
   PlayerState,
   Projectile,
   Rect,
   RunConfig,
   SlashDirection,
+  StoryCheckpoint,
 } from './types';
 
 function rectsOverlap(a: Rect, b: Rect): boolean {
@@ -28,6 +47,15 @@ function rectsOverlap(a: Rect, b: Rect): boolean {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function isBossKind(kind: EnemyKind): boolean {
+  return (
+    kind === 'boss' ||
+    kind === 'broken_vessel' ||
+    kind === 'nailmaster' ||
+    kind === 'hollow_vessel'
+  );
 }
 
 export class HollowArenaEngine {
@@ -58,6 +86,8 @@ export class HollowArenaEngine {
   private comboCount = 0;
   private comboTimer = 0;
   private readonly comboDuration = 4.5;
+  private comboBrokenSeq = 0;
+  private comboBrokenMultiplier = 1;
   private hitstopTimer = 0;
   private damageFlashTimer = 0;
   private readonly damageFlashDuration = 0.36;
@@ -84,27 +114,61 @@ export class HollowArenaEngine {
   private usedHealInRun = false;
   private usedCastInRun = false;
   private usedPogoInRun = false;
+  private pogoEncourageAirRemaining = 16;
   private usedDoubleJumpInRun = false;
   private onPhaseChange: (phase: GamePhase) => void;
   private onHudUpdate: (hud: HudSnapshot) => void;
   private onAchievementEvent?: (event: GameAchievementEvent) => void;
   private onBestiaryEvent?: (event: BestiaryEvent) => void;
   private onWaveSurvived?: (wavesSurvived: number, score: number, mode: GameMode) => void;
+  private onStoryComplete?: (stageNumber: number) => void;
+  private onCheckpointChange?: (checkpoint: StoryCheckpoint | null) => void;
   private tookDamageVsBoss = false;
   private hudThrottleTimer = 0;
+
+  private storyChapterIndex = 0;
+  private storyStageIndex = 0;
+  private storyPuzzles: StoryPuzzleState[] = [];
+  private storyPuzzlesCompleted = false;
+  private storyGateOpen = false;
+  private storyOrderProgress = 0;
+  private storyPortalReadyAnnounced = false;
+  private storyRewardGrantedChapters = new Set<number>();
+  private storyBossDefeated = false;
+  private storyPortalKey: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    baseY: number;
+    bobTime: number;
+  } | null = null;
+  private storyHasPortalKey = false;
+  private storyCampfirePos: { x: number; y: number } | null = null;
+  private storyNearCampfire = false;
+  private storyCampfireCooldown = 0;
+  private storyCheckpointSavedThisStage = false;
+  private activeStoryCheckpoint: StoryCheckpoint | null = null;
+  private prevUpHeld = false;
+  private lastBossDefeatPos: { x: number; y: number } | null = null;
+  private storyBgCache = new Map<string, HTMLCanvasElement>();
 
   constructor(
     onPhaseChange: (phase: GamePhase) => void,
     onHudUpdate: (hud: HudSnapshot) => void,
     onAchievementEvent?: (event: GameAchievementEvent) => void,
     onBestiaryEvent?: (event: BestiaryEvent) => void,
-    onWaveSurvived?: (wavesSurvived: number, score: number, mode: GameMode) => void
+    onWaveSurvived?: (wavesSurvived: number, score: number, mode: GameMode) => void,
+    onStoryComplete?: (stageNumber: number) => void,
+    onCheckpointChange?: (checkpoint: StoryCheckpoint | null) => void
   ) {
     this.onPhaseChange = onPhaseChange;
     this.onHudUpdate = onHudUpdate;
     this.onAchievementEvent = onAchievementEvent;
     this.onBestiaryEvent = onBestiaryEvent;
     this.onWaveSurvived = onWaveSurvived;
+    this.onStoryComplete = onStoryComplete;
+    this.onCheckpointChange = onCheckpointChange;
     this.initMotes();
     this.resetWorld();
   }
@@ -257,6 +321,8 @@ export class HollowArenaEngine {
     this.elapsedSeconds = 0;
     this.comboCount = 0;
     this.comboTimer = 0;
+    this.comboBrokenSeq = 0;
+    this.comboBrokenMultiplier = 1;
     this.hitstopTimer = 0;
     this.damageFlashTimer = 0;
     this.introTimer = 0;
@@ -277,17 +343,288 @@ export class HollowArenaEngine {
     this.usedHealInRun = false;
     this.usedCastInRun = false;
     this.usedPogoInRun = false;
+    this.pogoEncourageAirRemaining = 16;
     this.usedDoubleJumpInRun = false;
+
+    this.storyChapterIndex = 0;
+    this.storyStageIndex = 0;
+    this.storyPuzzles = [];
+    this.storyPuzzlesCompleted = false;
+    this.storyGateOpen = false;
+    this.storyOrderProgress = 0;
+    this.storyPortalReadyAnnounced = false;
+    this.storyRewardGrantedChapters.clear();
+    this.storyBossDefeated = false;
+    this.storyPortalKey = null;
+    this.storyHasPortalKey = false;
+    this.storyCampfirePos = null;
+    this.storyNearCampfire = false;
+    this.storyCampfireCooldown = 0;
+    this.storyCheckpointSavedThisStage = false;
+    this.prevUpHeld = false;
+    this.lastBossDefeatPos = null;
+  }
+
+  private isStoryMode(): boolean {
+    return this.runConfig.mode === 'story';
+  }
+
+  private getCurrentStoryChapter(): StoryChapterDef {
+    return STORY_CHAPTERS[clamp(this.storyChapterIndex, 0, STORY_CHAPTERS.length - 1)];
+  }
+
+  private getCurrentStoryStage(): StoryStageDef {
+    const chapter = this.getCurrentStoryChapter();
+    return chapter.stages[clamp(this.storyStageIndex, 0, chapter.stages.length - 1)];
+  }
+
+  private getActiveTheme(): ChapterThemeId {
+    return this.isStoryMode() ? this.getCurrentStoryChapter().theme : 'abyss';
+  }
+
+  private getActivePlatforms(): Platform[] {
+    if (!this.isStoryMode()) return ARENA_PLATFORMS;
+    const stage = this.getCurrentStoryStage();
+    if (stage.gate && !this.storyGateOpen) {
+      return [...stage.platforms, { ...stage.gate, kind: 'solid' }];
+    }
+    return stage.platforms;
+  }
+
+  private getActiveHazards(): Hazard[] {
+    if (!this.isStoryMode()) return ARENA_HAZARDS;
+    return this.getCurrentStoryStage().hazards;
+  }
+
+  private getActiveBackground(): HTMLCanvasElement {
+    if (!this.isStoryMode()) return getArenaBackground();
+    const chapter = this.getCurrentStoryChapter();
+    const stage = this.getCurrentStoryStage();
+    const cacheKey = `${chapter.theme}-${chapter.chapterNumber}-${stage.stageNumber}-${stage.title}`;
+    const cached = this.storyBgCache.get(cacheKey);
+    if (cached) return cached;
+    const built = buildStageBackground(stage.platforms, stage.hazards, chapter.theme);
+    this.storyBgCache.set(cacheKey, built);
+    return built;
+  }
+
+  private initStoryStageState(stageIndex: number) {
+    const chapter = this.getCurrentStoryChapter();
+    this.storyStageIndex = clamp(stageIndex, 0, chapter.stages.length - 1);
+    this.wave = this.storyStageIndex + 1;
+    const stage = this.getCurrentStoryStage();
+    this.storyPuzzles = stage.puzzles.map((pz) => ({
+      ...pz,
+      activated: false,
+      timer: 0,
+      flashTimer: 0,
+      hits: 0,
+      charge: 0,
+    }));
+    this.storyPuzzlesCompleted = stage.puzzles.length === 0;
+    this.storyGateOpen = stage.puzzles.length === 0 || stage.gate === null;
+    this.storyOrderProgress = 0;
+    this.storyPortalReadyAnnounced = false;
+    this.storyBossDefeated = false;
+    this.storyPortalKey = null;
+    this.storyHasPortalKey = false;
+    this.storyCampfirePos = null;
+    this.storyNearCampfire = false;
+    this.storyCampfireCooldown = 0;
+    this.storyCheckpointSavedThisStage = false;
+    this.lastBossDefeatPos = null;
+  }
+
+  private spawnStoryStageEnemies() {
+    const stage = this.getCurrentStoryStage();
+    const hasBoss = stage.spawns.some((s) => isBossKind(s.kind));
+    if (hasBoss) {
+      this.tookDamageVsBoss = false;
+    }
+    for (const s of stage.spawns) {
+      this.spawnEnemy(s.kind, s.x, s.y, s.facing, s.bossVariant);
+    }
+    this.waveSpawnFlashTimer = this.waveSpawnFlashDuration;
+    this.showBanner(`${stage.subtitle} · ${stage.title}`, 2.5);
+    if (hasBoss) {
+      this.triggerShake(0.28, 3);
+      sound.playBossSlam();
+      haptics.playBossSlam();
+    } else if (stage.stageNumber > 1) {
+      this.triggerShake(0.14, 1.4);
+      sound.playWaveStart();
+    }
+  }
+
+  private advanceToStoryStage(nextIndex: number) {
+    this.initStoryStageState(nextIndex);
+    const stage = this.getCurrentStoryStage();
+
+    this.enemies = [];
+    this.projectiles = [];
+    this.player.x = stage.playerSpawn.x;
+    this.player.y = stage.playerSpawn.y;
+    this.player.facing = stage.playerSpawn.facing;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.onGround = true;
+    this.player.invulnTimer = 0.65;
+    this.player.dashTimer = 0;
+    this.player.focusTimer = 0;
+    this.player.slashTimer = 0;
+
+    if (stage.isBossStage) {
+      this.player.soul = Math.max(this.player.soul, 66);
+    }
+
+    this.spawnParticles(
+      this.player.x + this.player.w / 2,
+      this.player.y + this.player.h / 2,
+      16,
+      '#bae6fd',
+      80,
+      -20
+    );
+    this.spawnStoryStageEnemies();
+    this.emitHud(true);
+  }
+
+  private saveCurrentCampfireCheckpoint(announce: boolean) {
+    if (!this.isStoryMode() || !this.storyCampfirePos) return;
+    const cp: StoryCheckpoint = {
+      chapterIndex: this.storyChapterIndex,
+      charm: this.runConfig.charm,
+      score: this.score,
+      kills: this.kills,
+      elapsedSeconds: Math.floor(this.elapsedSeconds),
+      hasPortalKey: this.storyHasPortalKey,
+    };
+    this.activeStoryCheckpoint = cp;
+    this.onCheckpointChange?.(cp);
+    if (!this.storyCheckpointSavedThisStage) {
+      this.storyCheckpointSavedThisStage = true;
+      if (announce) {
+        sound.playWaveStart();
+        this.spawnParticles(
+          this.storyCampfirePos.x,
+          this.storyCampfirePos.y - 10,
+          14,
+          '#fbbf24',
+          75,
+          -35
+        );
+        this.spawnParticles(
+          this.storyCampfirePos.x,
+          this.storyCampfirePos.y - 10,
+          8,
+          '#ffffff',
+          50,
+          -25
+        );
+        this.showBanner('Checkpoint Salvo na Fogueira!', 2.2);
+      }
+      this.emitHud(true);
+    }
+  }
+
+  public openCampfireMenu() {
+    if (!this.isStoryMode() || !this.storyCampfirePos || this.phase !== 'PLAYING') return;
+    this.saveCurrentCampfireCheckpoint(false);
+    this.player.vx = 0;
+    this.player.focusTimer = 0;
+    this.setPhase('CAMPFIRE');
+    this.emitHud(true);
+  }
+
+  public closeCampfireMenu() {
+    if (!this.isStoryMode() || this.phase !== 'CAMPFIRE') return;
+    this.storyCampfireCooldown = 0.35;
+    this.setPhase('PLAYING');
+    this.emitHud(true);
+  }
+
+  public setEquippedCharmInCampfire(charm: CharmId) {
+    if (!this.isStoryMode() || this.phase !== 'CAMPFIRE') return;
+    this.runConfig = { ...this.runConfig, charm };
+    const newMaxHp = charm === 'fragile_heart' ? 7 : 5;
+    this.player.maxHp = newMaxHp;
+    // Campfire never restores lost HP
+    this.player.hp = Math.min(newMaxHp, this.player.hp);
+    this.saveCurrentCampfireCheckpoint(false);
+    this.spawnParticles(
+      this.player.x + this.player.w / 2,
+      this.player.y + this.player.h / 2,
+      10,
+      '#fde68a',
+      55,
+      -20
+    );
+    this.emitHud(true);
+  }
+
+  public continueToNextStoryChapter(nextCharm?: CharmId) {
+    if (!this.isStoryMode() || (this.phase !== 'CAMPFIRE' && this.phase !== 'PLAYING')) return;
+    if (nextCharm) {
+      this.runConfig = { ...this.runConfig, charm: nextCharm };
+    }
+    const newMaxHp = this.runConfig.charm === 'fragile_heart' ? 7 : 5;
+    this.player.maxHp = newMaxHp;
+    // Preserve player's current HP across the chapter transition (campfire does not heal)
+    this.player.hp = Math.min(newMaxHp, this.player.hp);
+
+    this.storyChapterIndex = Math.min(STORY_CHAPTERS.length - 1, this.storyChapterIndex + 1);
+    this.initStoryStageState(0);
+    const chapter = this.getCurrentStoryChapter();
+    const stage = this.getCurrentStoryStage();
+
+    this.enemies = [];
+    this.projectiles = [];
+    this.particles = [];
+    this.player.x = stage.playerSpawn.x;
+    this.player.y = stage.playerSpawn.y - 72;
+    this.player.facing = stage.playerSpawn.facing;
+    this.player.onGround = false;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.invulnTimer = 0.5;
+    this.player.dashTimer = 0;
+    this.player.focusTimer = 0;
+    this.player.slashTimer = 0;
+
+    this.introTimer = this.introDuration;
+    this.introLanded = false;
+    this.introSlashDone = false;
+    this.phase = 'PLAYING';
+    this.onPhaseChange('PLAYING');
+    this.showBanner(`${chapter.subtitle} · ${chapter.title}`, 2.4);
+
+    const burstX = this.player.x + this.player.w / 2;
+    const burstY = this.player.y + 8;
+    this.spawnParticles(burstX, burstY, 16, '#bae6fd', 70, -25);
+    sound.playDoubleJump();
+    this.emitHud(true);
   }
 
   public startNewGame(config?: RunConfig) {
     if (config) {
       this.runConfig = config;
     }
+    this.activeStoryCheckpoint = null;
+    if (this.runConfig.mode === 'story') {
+      this.onCheckpointChange?.(null);
+    }
     this.resetWorld();
-    this.player.x = 234;
-    this.player.y = 148;
-    this.player.facing = 1;
+    if (this.isStoryMode()) {
+      this.initStoryStageState(0);
+      const stage = this.getCurrentStoryStage();
+      this.player.x = stage.playerSpawn.x;
+      this.player.y = stage.playerSpawn.y - 72;
+      this.player.facing = stage.playerSpawn.facing;
+    } else {
+      this.player.x = 234;
+      this.player.y = 148;
+      this.player.facing = 1;
+    }
     this.player.onGround = false;
     this.player.vx = 0;
     this.player.vy = 0;
@@ -297,16 +634,76 @@ export class HollowArenaEngine {
     this.phase = 'PLAYING';
     this.onPhaseChange('PLAYING');
     this.showBanner(
-      this.runConfig.mode === 'boss_rush' ? 'Chefe Final · Prepare-se' : 'Onda 1 · Prepare-se',
+      this.isStoryMode()
+        ? `${this.getCurrentStoryStage().subtitle} · Prepare-se`
+        : this.runConfig.mode === 'boss_rush'
+          ? 'Chefe Final · Prepare-se'
+          : 'Onda 1 · Prepare-se',
       1.25
     );
-    this.spawnParticles(240, 156, 16, '#bae6fd', 70, -25);
-    this.spawnParticles(240, 156, 10, '#38bdf8', 50, -10);
+    const burstX = this.player.x + this.player.w / 2;
+    const burstY = this.player.y + 8;
+    this.spawnParticles(burstX, burstY, 16, '#bae6fd', 70, -25);
+    this.spawnParticles(burstX, burstY, 10, '#38bdf8', 50, -10);
+    sound.playDoubleJump();
+    this.emitHud(true);
+  }
+
+  public startFromCheckpoint(checkpoint: StoryCheckpoint) {
+    this.runConfig = { mode: 'story', charm: checkpoint.charm };
+    this.resetWorld();
+    this.storyChapterIndex = clamp(checkpoint.chapterIndex, 0, STORY_CHAPTERS.length - 2);
+    this.initStoryStageState(4);
+
+    const chapter = this.getCurrentStoryChapter();
+    this.score = checkpoint.score;
+    this.kills = checkpoint.kills;
+    this.elapsedSeconds = checkpoint.elapsedSeconds;
+
+    this.enemies = [];
+    this.projectiles = [];
+    this.storyBossDefeated = true;
+    this.storyCampfirePos = { x: 240, y: 238 };
+    this.storyCheckpointSavedThisStage = true;
+    this.activeStoryCheckpoint = { ...checkpoint };
+    this.storyHasPortalKey = checkpoint.hasPortalKey;
+    if (!checkpoint.hasPortalKey) {
+      this.storyPortalKey = {
+        x: 264,
+        y: 220,
+        w: 12,
+        h: 14,
+        baseY: 220,
+        bobTime: 0,
+      };
+    }
+
+    const startMaxHp = this.runConfig.charm === 'fragile_heart' ? 7 : 5;
+    this.player.maxHp = startMaxHp;
+    this.player.hp = startMaxHp;
+    this.player.soul = 33;
+    this.player.x = 204;
+    this.player.y = 220;
+    this.player.facing = 1;
+    this.player.onGround = true;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.invulnTimer = 0.7;
+
+    this.introTimer = 0;
+    this.introLanded = true;
+    this.introSlashDone = true;
+    this.phase = 'PLAYING';
+    this.onPhaseChange('PLAYING');
+    this.showBanner(`Checkpoint · Fogueira Cap. ${chapter.chapterNumber}`, 2.2);
+    this.spawnParticles(240, 226, 16, '#fb923c', 75, -35);
+    this.spawnParticles(210, 228, 12, '#fde68a', 60, -25);
     sound.playDoubleJump();
     this.emitHud(true);
   }
 
   public returnToTitle() {
+    haptics.stop();
     this.resetWorld();
     this.phase = 'TITLE_MENU';
     this.onPhaseChange('TITLE_MENU');
@@ -314,6 +711,9 @@ export class HollowArenaEngine {
   }
 
   public setPhase(phase: GamePhase) {
+    if (phase !== 'PLAYING') {
+      haptics.stop();
+    }
     this.phase = phase;
     this.onPhaseChange(phase);
   }
@@ -347,6 +747,9 @@ export class HollowArenaEngine {
   }
 
   private getWaveTitle(wave: number): string {
+    if (this.isStoryMode()) {
+      return this.getCurrentStoryStage().title;
+    }
     if (this.runConfig.mode === 'endless') {
       return wave % 4 === 0 ? 'Guardião do Abismo' : 'Sobrevivência Infinita';
     }
@@ -475,15 +878,23 @@ export class HollowArenaEngine {
     if (hasBoss) {
       this.triggerShake(0.28, 3);
       sound.playBossSlam();
+      haptics.playBossSlam();
     } else if (wave > 1) {
       this.triggerShake(0.14, 1.4);
       sound.playWaveStart();
     }
   }
 
-  private spawnEnemy(kind: EnemyKind, x: number, y: number, facing: 1 | -1) {
+  private spawnEnemy(
+    kind: EnemyKind,
+    x: number,
+    y: number,
+    facing: 1 | -1,
+    bossVariant?: 'primary' | 'secondary'
+  ) {
     const id = this.nextId++;
     const abyss = this.runConfig.mode === 'abyss';
+    const storyBoss = this.isStoryMode() && kind === 'boss';
     const endlessBossBonus =
       this.runConfig.mode === 'endless' && kind === 'boss'
         ? Math.min(18, Math.floor((this.wave - 4) / 4) * 5)
@@ -493,10 +904,14 @@ export class HollowArenaEngine {
       vengefly: { w: 14, h: 12, hp: abyss ? 4 : 3 },
       aspid: { w: 16, h: 14, hp: abyss ? 5 : 4 },
       husk: { w: 18, h: 22, hp: abyss ? 8 : 6 },
-      boss: { w: 34, h: 38, hp: (abyss ? 46 : 36) + endlessBossBonus },
+      boss: { w: 34, h: 38, hp: storyBoss ? 24 : (abyss ? 46 : 36) + endlessBossBonus },
+      broken_vessel: { w: 26, h: 26, hp: 28 },
+      nailmaster: { w: 28, h: 28, hp: 22 },
+      hollow_vessel: { w: 32, h: 40, hp: 42 },
     };
     const cfg = configs[kind];
     const speedMult = this.getSpeedMultiplier();
+    const isBoss = isBossKind(kind);
     this.enemies.push({
       id,
       kind,
@@ -509,12 +924,17 @@ export class HollowArenaEngine {
       hp: cfg.hp,
       maxHp: cfg.hp,
       facing,
-      onGround: false,
+      onGround: isBoss && y + cfg.h >= 238,
       animTime: Math.random() * 2,
       flashTimer: 0,
-      aiTimer: kind === 'boss' ? 1.0 : 0.6 + Math.random() * 0.8,
-      aiPhase: 0,
-      bossState: kind === 'boss' ? 'jumping' : undefined,
+      aiTimer: isBoss
+        ? bossVariant === 'secondary'
+          ? 1.15
+          : 0.8
+        : 0.6 + Math.random() * 0.8,
+      aiPhase: bossVariant === 'secondary' ? 1 : 0,
+      bossState: isBoss ? (kind === 'boss' && !storyBoss && y < 180 ? 'jumping' : 'idle') : undefined,
+      bossVariant,
       staggerDamage: 0,
       spawnTimer: 0.34,
     });
@@ -587,12 +1007,96 @@ export class HollowArenaEngine {
     }
   }
 
+  private spawnCombatDustAndDebris(
+    x: number,
+    y: number,
+    debrisCount: number,
+    dustCount: number,
+    speed: number,
+    normalX = 0,
+    normalY = -0.35
+  ) {
+    const stoneShades = ['#475569', '#64748b', '#94a3b8', '#cbd5e1'];
+    const dustShades = ['#64748b', '#94a3b8', '#cbd5e1'];
+
+    // Falling stone / carapace chips
+    for (let i = 0; i < debrisCount; i++) {
+      const angle =
+        normalX !== 0 || normalY !== 0
+          ? Math.atan2(normalY, normalX) + (Math.random() - 0.5) * 1.9
+          : Math.random() * Math.PI * 2;
+      const spd = (0.4 + Math.random() * 0.8) * speed;
+      const life = 0.24 + Math.random() * 0.32;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 6,
+        y: y + (Math.random() - 0.5) * 4,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd - 24,
+        size: Math.random() > 0.52 ? 2 : 1,
+        color: stoneShades[Math.floor(Math.random() * stoneShades.length)],
+        alpha: 0.95,
+        life,
+        maxLife: life,
+        gravity: 245,
+      });
+    }
+
+    // Lingering gray dust puffs
+    for (let i = 0; i < dustCount; i++) {
+      const angle =
+        normalX !== 0 || normalY !== 0
+          ? Math.atan2(normalY, normalX) + (Math.random() - 0.5) * 2.4
+          : Math.random() * Math.PI * 2;
+      const spd = (0.18 + Math.random() * 0.45) * speed;
+      const life = 0.26 + Math.random() * 0.24;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 8,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd - 10,
+        size: Math.random() > 0.35 ? 2 : 1,
+        color: dustShades[Math.floor(Math.random() * dustShades.length)],
+        alpha: 0.7,
+        life,
+        maxLife: life,
+        gravity: 18,
+      });
+    }
+  }
+
   public update(dt: number, input: InputState) {
     this.globalTime += dt;
     this.updateMotes(dt);
+    const upPressed = input.up && !this.prevUpHeld;
+    this.prevUpHeld = input.up;
+    if (this.storyCampfireCooldown > 0) {
+      this.storyCampfireCooldown = Math.max(0, this.storyCampfireCooldown - dt);
+    }
 
     if (this.phase === 'TITLE_MENU') {
       this.player.animTime += dt;
+      return;
+    }
+
+    if (this.phase === 'CAMPFIRE') {
+      this.player.animTime += dt;
+      const cx = this.storyCampfirePos?.x ?? 240;
+      const fy = this.storyCampfirePos?.y ?? 238;
+      if (Math.random() < dt * 16) {
+        this.particles.push({
+          x: cx + (Math.random() - 0.5) * 14,
+          y: fy - 8 + (Math.random() - 0.5) * 4,
+          vx: (Math.random() - 0.5) * 14,
+          vy: -24 - Math.random() * 28,
+          size: Math.random() > 0.6 ? 2 : 1,
+          color: Math.random() > 0.4 ? '#fb923c' : '#fde68a',
+          alpha: 0.9,
+          life: 0.45 + Math.random() * 0.4,
+          maxLife: 0.85,
+          gravity: -18,
+        });
+      }
+      this.updateParticles(dt);
       return;
     }
 
@@ -669,6 +1173,55 @@ export class HollowArenaEngine {
     }
 
     this.updatePlayer(dt, input);
+    if (this.isStoryMode()) {
+      this.updateStoryPuzzles(dt);
+      if (this.storyCampfirePos) {
+        const pcx = this.player.x + this.player.w / 2;
+        const pbot = this.player.y + this.player.h;
+        const isPassing =
+          Math.abs(pcx - this.storyCampfirePos.x) <= 28 &&
+          Math.abs(pbot - this.storyCampfirePos.y) <= 18;
+        if (isPassing && !this.storyCheckpointSavedThisStage) {
+          this.saveCurrentCampfireCheckpoint(true);
+        }
+        const isNear =
+          this.player.onGround &&
+          Math.abs(pcx - this.storyCampfirePos.x) <= 24 &&
+          Math.abs(pbot - this.storyCampfirePos.y) <= 10;
+        if (isNear !== this.storyNearCampfire) {
+          this.storyNearCampfire = isNear;
+          this.emitHud(true);
+        }
+        if (isNear && upPressed && this.storyCampfireCooldown <= 0) {
+          this.openCampfireMenu();
+          return;
+        }
+        if (Math.random() < dt * 14) {
+          this.particles.push({
+            x: this.storyCampfirePos.x + (Math.random() - 0.5) * 12,
+            y: this.storyCampfirePos.y - 8 + (Math.random() - 0.5) * 4,
+            vx: (Math.random() - 0.5) * 14,
+            vy: -22 - Math.random() * 24,
+            size: Math.random() > 0.6 ? 2 : 1,
+            color: Math.random() > 0.4 ? '#fb923c' : '#fde68a',
+            alpha: 0.9,
+            life: 0.4 + Math.random() * 0.35,
+            maxLife: 0.75,
+            gravity: -18,
+          });
+        }
+      } else if (this.storyNearCampfire) {
+        this.storyNearCampfire = false;
+      }
+    }
+    if (
+      this.kills >= 10 &&
+      !this.usedPogoInRun &&
+      !this.player.onGround &&
+      this.pogoEncourageAirRemaining > 0
+    ) {
+      this.pogoEncourageAirRemaining = Math.max(0, this.pogoEncourageAirRemaining - dt);
+    }
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
     this.updateParticles(dt);
@@ -688,10 +1241,14 @@ export class HollowArenaEngine {
     const p = this.player;
     p.animTime += dt;
 
+    const targetY = this.isStoryMode() ? this.getCurrentStoryStage().playerSpawn.y : 220;
+    const startY = targetY - 72;
+    const centerX = Math.round(p.x + p.w / 2);
+
     if (elapsed < 0.42) {
       const t = clamp(elapsed / 0.42, 0, 1);
-      p.y = 148 + (220 - 148) * t * t;
-      p.vy = (144 * t) / 0.42;
+      p.y = startY + (targetY - startY) * t * t;
+      p.vy = ((targetY - startY) * 2 * t) / 0.42;
       p.onGround = false;
       if (Math.random() < dt * 28) {
         this.spawnParticles(
@@ -705,13 +1262,13 @@ export class HollowArenaEngine {
       }
     } else if (!this.introLanded) {
       this.introLanded = true;
-      p.y = 220;
+      p.y = targetY;
       p.vy = 0;
       p.onGround = true;
       this.triggerShake(0.14, 1.8);
       sound.playWallHit();
-      this.spawnGrayDebris(240, 238, 12, 95, 0, -1);
-      this.spawnParticles(240, 234, 14, '#e0f2fe', 95, 65);
+      this.spawnGrayDebris(centerX, targetY + p.h, 12, 95, 0, -1);
+      this.spawnParticles(centerX, targetY + p.h - 4, 14, '#e0f2fe', 95, 65);
     }
 
     if (elapsed >= 0.68 && !this.introSlashDone) {
@@ -723,10 +1280,14 @@ export class HollowArenaEngine {
 
     if (this.introTimer <= 0) {
       this.introTimer = 0;
-      p.y = 220;
+      p.y = targetY;
       p.vy = 0;
       p.onGround = true;
-      this.spawnWave(this.runConfig.mode === 'boss_rush' ? 3 : 1);
+      if (this.isStoryMode()) {
+        this.spawnStoryStageEnemies();
+      } else {
+        this.spawnWave(this.runConfig.mode === 'boss_rush' ? 3 : 1);
+      }
       this.emitHud(true);
     }
   }
@@ -828,7 +1389,26 @@ export class HollowArenaEngine {
 
   private emitHud(force: boolean) {
     if (!force && this.phase === 'TITLE_MENU') return;
-    const boss = this.enemies.find((e) => e.kind === 'boss') ?? null;
+    const bosses = this.enemies.filter((e) => isBossKind(e.kind));
+    const storyMode = this.isStoryMode();
+    const chapter = storyMode ? this.getCurrentStoryChapter() : null;
+    const stage = storyMode ? this.getCurrentStoryStage() : null;
+    const nextChapter =
+      storyMode && this.storyChapterIndex + 1 < STORY_CHAPTERS.length
+        ? STORY_CHAPTERS[this.storyChapterIndex + 1]
+        : null;
+    const puzzleSolved = storyMode
+      ? this.storyPuzzlesCompleted
+        ? this.storyPuzzles.length
+        : this.storyPuzzles.filter((pz) => pz.activated).length
+      : 0;
+    const puzzleTotal = storyMode ? this.storyPuzzles.length : 0;
+
+    const bossHp = bosses.reduce((sum, b) => sum + Math.max(0, b.hp), 0);
+    const bossMaxHp = bosses.reduce((sum, b) => sum + b.maxHp, 0);
+    const bossAllStaggered =
+      bosses.length > 0 && bosses.every((b) => b.bossState === 'staggered');
+
     this.onHudUpdate({
       mode: this.runConfig.mode,
       hp: this.player.hp,
@@ -839,9 +1419,11 @@ export class HollowArenaEngine {
       totalWaves:
         this.runConfig.mode === 'endless'
           ? null
-          : this.runConfig.mode === 'boss_rush'
-            ? 1
-            : this.totalWaves,
+          : storyMode && chapter
+            ? chapter.stages.length
+            : this.runConfig.mode === 'boss_rush'
+              ? 1
+              : this.totalWaves,
       wavesSurvived: this.wavesSurvived,
       waveTitle: this.getWaveTitle(this.wave),
       speedMultiplier: this.getSpeedMultiplier(),
@@ -852,17 +1434,63 @@ export class HollowArenaEngine {
       comboMultiplier: this.getComboMultiplier(),
       comboTimeRemaining:
         this.comboCount > 0 ? clamp(this.comboTimer / this.comboDuration, 0, 1) : 0,
-      boss: boss
-        ? {
-            name: 'Guardião da Encruzilhada',
-            hp: Math.max(0, boss.hp),
-            maxHp: boss.maxHp,
-            staggered: boss.bossState === 'staggered',
-          }
-        : null,
+      comboBrokenSeq: this.comboBrokenSeq,
+      comboBrokenMultiplier: this.comboBrokenMultiplier,
+      boss:
+        bosses.length > 0
+          ? {
+              name: chapter ? chapter.bossName : 'Guardião da Encruzilhada',
+              hp: bossHp,
+              maxHp: bossMaxHp,
+              staggered: bossAllStaggered,
+            }
+          : null,
       bannerText: this.bannerText,
       bannerId: this.bannerSeq,
       contextualTip: this.activeTip,
+      storyInfo:
+        chapter && stage
+          ? {
+              chapterNumber: chapter.chapterNumber,
+              totalChapters: STORY_CHAPTERS.length,
+              chapterTitle: chapter.title,
+              theme: chapter.theme,
+              stageNumber: stage.stageNumber,
+              totalStages: chapter.stages.length,
+              title: stage.title,
+              objectiveHint: stage.isBossStage
+                ? !this.storyBossDefeated
+                  ? stage.objectiveHint
+                  : !this.storyHasPortalKey
+                    ? 'Pegue a Chave caída na arena para destrancar o portal no topo!'
+                    : this.storyCampfirePos
+                      ? 'Portal destrancado! Suba ao portal acima (ou use a fogueira [↑]).'
+                      : 'Portal destrancado! Suba até o portal no topo da câmara.'
+                : stage.objectiveHint,
+              puzzleSolved,
+              puzzleTotal,
+              puzzleComplete: this.storyPuzzlesCompleted,
+              enemiesRemaining: this.enemies.length,
+              portalOpen: stage.isBossStage
+                ? this.storyHasPortalKey
+                : !stage.isBossStage && this.storyPuzzlesCompleted && this.enemies.length === 0,
+              nearCampfire: this.storyNearCampfire,
+              campfireAvailable: Boolean(this.storyCampfirePos),
+              hasPortalKey: this.storyHasPortalKey,
+              isBossStage: Boolean(stage.isBossStage),
+              checkpointActive: Boolean(this.activeStoryCheckpoint),
+            }
+          : null,
+      campfireInfo:
+        this.phase === 'CAMPFIRE' && chapter && nextChapter
+          ? {
+              clearedChapter: chapter.chapterNumber,
+              clearedChapterTitle: chapter.title,
+              nextChapter: nextChapter.chapterNumber,
+              nextChapterTitle: nextChapter.title,
+              nextTheme: nextChapter.theme,
+            }
+          : null,
     });
   }
 
@@ -1017,6 +1645,7 @@ export class HollowArenaEngine {
         this.usedHealInRun = true;
         this.completeTipEarly('heal');
         sound.playHeal();
+        haptics.playHeal();
         this.triggerShake(0.1, 1.3);
         this.spawnParticles(pcx, pcy, 14, '#ffffff', 110, -25);
         this.spawnParticles(pcx, pcy, 12, '#7dd3fc', 85, -15);
@@ -1036,6 +1665,7 @@ export class HollowArenaEngine {
       this.usedCastInRun = true;
       this.completeTipEarly('cast');
       sound.playCast();
+      haptics.playCast();
       const muzzleX = p.x + (p.facing > 0 ? p.w + 2 : -2);
       const muzzleY = p.y + 9;
       this.projectiles.push({
@@ -1083,6 +1713,7 @@ export class HollowArenaEngine {
       this.usedDashInRun = true;
       this.completeTipEarly('dash');
       sound.playDash();
+      haptics.playDash();
       p.afterimages.push({ x: p.x, y: p.y, facing: p.facing, alpha: 0.92 });
       const launchX = p.x + p.w / 2;
       const launchY = p.y + p.h / 2;
@@ -1186,8 +1817,10 @@ export class HollowArenaEngine {
     }
 
     // Move & Collide X
+    const activePlatforms = this.getActivePlatforms();
+    const activeHazards = this.getActiveHazards();
     p.x += p.vx * dt;
-    for (const plat of ARENA_PLATFORMS) {
+    for (const plat of activePlatforms) {
       if (plat.kind !== 'solid') continue;
       if (rectsOverlap(p, plat)) {
         if (p.vx > 0) p.x = plat.x - p.w;
@@ -1201,7 +1834,7 @@ export class HollowArenaEngine {
     p.y += p.vy * dt;
     p.onGround = false;
 
-    for (const plat of ARENA_PLATFORMS) {
+    for (const plat of activePlatforms) {
       if (plat.kind === 'solid') {
         if (rectsOverlap(p, plat)) {
           if (p.vy > 0) {
@@ -1234,6 +1867,7 @@ export class HollowArenaEngine {
       p.slashHitIds = new Set<number>();
       p.focusTimer = 0;
       sound.playSlash();
+      haptics.playAttack();
 
       if (dir === 'down') {
         const swingX = p.x + p.w / 2;
@@ -1261,7 +1895,7 @@ export class HollowArenaEngine {
     }
 
     // Spike hazard collision
-    for (const h of ARENA_HAZARDS) {
+    for (const h of activeHazards) {
       const spikeHitbox: Rect = { x: h.x + 2, y: h.y + 2, w: h.w - 4, h: h.h };
       if (rectsOverlap(p, spikeHitbox)) {
         this.damagePlayer(1, p.x + p.w / 2 < h.x + h.w / 2 ? -1 : 1, true);
@@ -1297,7 +1931,7 @@ export class HollowArenaEngine {
       return null;
     }
     const downBox = this.getDownSlashRect();
-    for (const h of ARENA_HAZARDS) {
+    for (const h of this.getActiveHazards()) {
       if (p.y + p.h > h.y + 4) continue;
       const spikeTop: Rect = { x: h.x, y: h.y - 4, w: h.w, h: 14 };
       if (rectsOverlap(downBox, spikeTop)) {
@@ -1307,13 +1941,372 @@ export class HollowArenaEngine {
     return null;
   }
 
+  public shouldShowPogoAirHint(): boolean {
+    if (this.phase !== 'PLAYING' || this.introTimer > 0) return false;
+    if (this.player.onGround) return false;
+    if (this.kills < 10 || this.usedPogoInRun) return false;
+    return this.pogoEncourageAirRemaining > 0;
+  }
+
+  private isFloorPuzzleKind(kind: StoryPuzzleState['kind']): boolean {
+    return (
+      kind === 'pressure_plate' ||
+      kind === 'timed_plate' ||
+      kind === 'mycelium_pad' ||
+      kind === 'sun_altar'
+    );
+  }
+
+  private updateStoryPuzzles(dt: number) {
+    const p = this.player;
+    let changed = false;
+
+    for (const pz of this.storyPuzzles) {
+      if (pz.flashTimer > 0) {
+        pz.flashTimer = Math.max(0, pz.flashTimer - dt);
+      }
+
+      if (pz.kind === 'pressure_plate' && !pz.activated) {
+        const triggerBox: Rect = { x: pz.x - 2, y: pz.y - 6, w: pz.w + 4, h: pz.h + 8 };
+        if (rectsOverlap(p, triggerBox)) {
+          pz.activated = true;
+          pz.flashTimer = 0.35;
+          sound.playWaveStart();
+          this.spawnParticles(pz.x + pz.w / 2, pz.y, 12, '#7dd3fc', 75, -20);
+          changed = true;
+        }
+      } else if (pz.kind === 'timed_plate') {
+        const triggerBox: Rect = { x: pz.x - 2, y: pz.y - 6, w: pz.w + 4, h: pz.h + 8 };
+        if (rectsOverlap(p, triggerBox)) {
+          if (!pz.activated) {
+            pz.activated = true;
+            pz.flashTimer = 0.3;
+            sound.playWaveStart();
+            this.spawnParticles(pz.x + pz.w / 2, pz.y, 10, '#7dd3fc', 70, -20);
+            changed = true;
+          }
+          pz.timer = pz.duration ?? 10;
+        } else if (pz.activated && !this.storyPuzzlesCompleted) {
+          pz.timer = Math.max(0, pz.timer - dt);
+          if (pz.timer <= 0) {
+            pz.activated = false;
+            pz.flashTimer = 0.25;
+            sound.playWallHit();
+            this.spawnParticles(pz.x + pz.w / 2, pz.y, 8, '#f59e0b', 55, -15);
+            changed = true;
+          }
+        }
+      } else if (pz.kind === 'mycelium_pad') {
+        if (pz.timer > 0) pz.timer = Math.max(0, pz.timer - dt);
+        const triggerBox: Rect = { x: pz.x - 2, y: pz.y - 6, w: pz.w + 4, h: pz.h + 8 };
+        if (pz.timer <= 0 && p.vy >= -40 && rectsOverlap(p, triggerBox)) {
+          p.vy = -290;
+          p.onGround = false;
+          p.canAirDash = true;
+          p.canDoubleJump = true;
+          pz.timer = 0.25;
+          pz.flashTimer = 0.34;
+          sound.playJump();
+          this.spawnParticles(pz.x + pz.w / 2, pz.y, 12, '#d8b4fe', 85, -35);
+          this.spawnParticles(pz.x + pz.w / 2, pz.y, 6, '#fb923c', 65, -20);
+          if (!pz.activated) {
+            pz.activated = true;
+            changed = true;
+          }
+        }
+      } else if (pz.kind === 'spore_chain' && pz.activated && !this.storyPuzzlesCompleted) {
+        pz.timer = Math.max(0, pz.timer - dt);
+        if (pz.timer <= 0) {
+          pz.activated = false;
+          pz.flashTimer = 0.32;
+          sound.playWallHit();
+          this.spawnParticles(pz.x + pz.w / 2, pz.y + pz.h / 2, 10, '#fb923c', 65, -25);
+          changed = true;
+        }
+      } else if (pz.kind === 'sun_altar' && !pz.activated) {
+        const triggerBox: Rect = { x: pz.x - 3, y: pz.y - 10, w: pz.w + 6, h: pz.h + 12 };
+        const duration = pz.duration ?? 1.1;
+        if (rectsOverlap(p, triggerBox)) {
+          pz.charge = Math.min(1, pz.charge + dt / duration);
+          pz.flashTimer = 0.12;
+          if (Math.random() < 0.35) {
+            this.spawnParticles(pz.x + pz.w / 2, pz.y - 2, 1, '#fde047', 35, -35);
+          }
+          if (pz.charge >= 1) {
+            pz.charge = 1;
+            pz.activated = true;
+            pz.flashTimer = 0.45;
+            sound.playHeal();
+            this.spawnParticles(pz.x + pz.w / 2, pz.y - 2, 16, '#fde047', 95, -35);
+            this.spawnParticles(pz.x + pz.w / 2, pz.y - 2, 8, '#ffffff', 70, -25);
+            changed = true;
+          }
+        } else if (pz.charge > 0) {
+          pz.charge = Math.max(0, pz.charge - dt * 0.35);
+        }
+      }
+    }
+
+    if (changed) {
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+    }
+  }
+
+  private hitStoryPuzzleNode(idx: number, fromSlash: boolean, projectileVx = 0) {
+    const pz = this.storyPuzzles[idx];
+    if (!pz || this.isFloorPuzzleKind(pz.kind)) return;
+
+    const cx = pz.x + pz.w / 2;
+    const cy = pz.y + pz.h / 2;
+
+    const grantDownPogo = () => {
+      if (fromSlash && this.player.slashDir === 'down') {
+        this.player.vy = -245;
+        this.player.canAirDash = true;
+        this.player.canDoubleJump = true;
+      }
+    };
+
+    if (pz.kind === 'rune_seal' || pz.kind === 'soul_brazier') {
+      if (pz.activated) return;
+      pz.activated = true;
+      pz.flashTimer = 0.4;
+      if (pz.kind === 'soul_brazier') {
+        sound.playHeal();
+        this.spawnParticles(cx, cy, 16, '#7dd3fc', 95, -30);
+        this.spawnParticles(cx, cy, 8, '#ffffff', 75, -20);
+      } else {
+        sound.playHit(true);
+        this.spawnParticles(cx, cy, 14, '#7dd3fc', 100, 40);
+        this.spawnCombatDustAndDebris(cx, cy, 6, 4, 85, 0, -0.5);
+      }
+      this.triggerShake(0.08, 1.3);
+      grantDownPogo();
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'order_orb') {
+      if (pz.activated) return;
+      const expected = this.storyOrderProgress + 1;
+      if (pz.orderIndex === expected) {
+        pz.activated = true;
+        pz.flashTimer = 0.4;
+        this.storyOrderProgress += 1;
+        sound.playWaveStart();
+        this.spawnParticles(cx, cy, 14, '#7dd3fc', 95, -20);
+        this.spawnParticles(cx, cy, 8, '#ffffff', 65, 0);
+        this.triggerShake(0.07, 1.1);
+        grantDownPogo();
+        this.checkStoryPuzzleCompletion();
+      } else {
+        this.storyOrderProgress = 0;
+        for (const node of this.storyPuzzles) {
+          if (node.kind === 'order_orb') {
+            node.activated = false;
+            node.flashTimer = 0.45;
+            this.spawnParticles(node.x + node.w / 2, node.y + node.h / 2, 8, '#ef4444', 75, 20);
+          }
+        }
+        sound.playWallHit();
+        this.triggerShake(0.1, 1.5);
+        this.showBanner('Ordem Incorreta · Comece pelo Orbe I', 1.7);
+      }
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'spore_pod' || pz.kind === 'spore_chain') {
+      if (pz.activated) return;
+      pz.activated = true;
+      pz.flashTimer = 0.38;
+      if (pz.kind === 'spore_chain') {
+        pz.timer = pz.duration ?? 9;
+      }
+      sound.playHit(true);
+      this.spawnParticles(cx, cy, 14, '#fb923c', 105, 30);
+      this.spawnParticles(cx, cy, 8, '#d8b4fe', 85, -25);
+      this.triggerShake(0.08, 1.2);
+      grantDownPogo();
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'infection_heart' || pz.kind === 'master_crest' || pz.kind === 'sun_prism') {
+      if (pz.activated) return;
+      const needed = pz.requiredHits ?? (pz.kind === 'master_crest' ? 3 : 2);
+      pz.hits += 1;
+      pz.flashTimer = 0.32;
+      const primaryColor =
+        pz.kind === 'infection_heart'
+          ? '#fb923c'
+          : pz.kind === 'master_crest'
+            ? '#38bdf8'
+            : '#fde047';
+      grantDownPogo();
+      if (pz.hits >= needed) {
+        pz.activated = true;
+        pz.flashTimer = 0.45;
+        sound.playHeal();
+        this.spawnParticles(cx, cy, 16, primaryColor, 110, -25);
+        this.spawnParticles(cx, cy, 8, '#ffffff', 85, 0);
+        this.triggerShake(0.1, 1.6);
+        this.checkStoryPuzzleCompletion();
+      } else {
+        sound.playHit(false);
+        this.spawnParticles(cx, cy, 9, primaryColor, 85, 25);
+        this.triggerShake(0.06, 1.0);
+      }
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'blade_gong') {
+      if (pz.activated) return;
+      if (!fromSlash) {
+        pz.flashTimer = 0.22;
+        sound.playWallHit();
+        this.spawnParticles(cx, cy, 6, '#94a3b8', 65, 20);
+        this.showBanner('Golpeie o Gongo com o Ferrão!', 1.5);
+        return;
+      }
+      pz.activated = true;
+      pz.flashTimer = 0.45;
+      sound.playWaveStart();
+      this.spawnParticles(cx, cy, 16, '#fbbf24', 105, -20);
+      this.spawnParticles(cx, cy, 8, '#e2e8f0', 80, 0);
+      this.triggerShake(0.09, 1.4);
+      grantDownPogo();
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'guard_totem') {
+      if (pz.activated) return;
+      const shieldDir: 1 | -1 = Math.floor(this.globalTime / 2.2) % 2 === 0 ? 1 : -1;
+      const attackFromRight = fromSlash
+        ? this.player.slashDir === 'left' ||
+          (this.player.slashDir === 'up' && this.player.x + this.player.w / 2 > cx)
+        : projectileVx < 0;
+      const blockedByShield =
+        !(fromSlash && this.player.slashDir === 'down') &&
+        ((attackFromRight && shieldDir === 1) || (!attackFromRight && shieldDir === -1));
+
+      if (blockedByShield) {
+        pz.flashTimer = 0.22;
+        sound.playWallHit();
+        this.spawnParticles(cx + shieldDir * 6, cy, 8, '#f8fafc', 75, 20);
+        if (fromSlash) {
+          this.player.vx = shieldDir * 95;
+        }
+        this.showBanner('Escudo bloqueou · Ataque por trás ou por cima!', 1.5);
+        return;
+      }
+      pz.activated = true;
+      pz.flashTimer = 0.42;
+      sound.playHit(true);
+      this.spawnParticles(cx, cy, 14, '#7dd3fc', 100, 20);
+      this.spawnCombatDustAndDebris(cx, cy, 6, 4, 85, 0, -0.5);
+      this.triggerShake(0.08, 1.3);
+      grantDownPogo();
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'pogo_bell') {
+      if (pz.activated) return;
+      const validAerial = fromSlash && (!this.player.onGround || this.player.slashDir === 'down');
+      if (!validAerial) {
+        pz.flashTimer = 0.22;
+        sound.playWallHit();
+        this.spawnParticles(cx, cy, 6, '#94a3b8', 65, 20);
+        this.showBanner('Bata no Sino no ar (ou com Pogo)!', 1.5);
+        return;
+      }
+      pz.activated = true;
+      pz.flashTimer = 0.45;
+      sound.playWaveStart();
+      this.spawnParticles(cx, cy, 16, '#fde047', 105, -25);
+      this.spawnParticles(cx, cy, 8, '#7dd3fc', 85, 0);
+      this.triggerShake(0.09, 1.4);
+      if (this.player.slashDir === 'down') {
+        this.player.vy = -265;
+        this.player.canAirDash = true;
+        this.player.canDoubleJump = true;
+      }
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+      return;
+    }
+
+    if (pz.kind === 'eclipse_seal') {
+      if (pz.activated) return;
+      const cycle = (this.globalTime + pz.x * 0.01) % 3.6;
+      const isDawn = cycle < 2.5;
+      if (!isDawn) {
+        pz.flashTimer = 0.24;
+        sound.playWallHit();
+        this.spawnParticles(cx, cy, 8, '#6366f1', 75, 20);
+        this.showBanner('Eclipse ativo · Aguarde a fase dourada!', 1.5);
+        return;
+      }
+      pz.activated = true;
+      pz.flashTimer = 0.45;
+      sound.playHeal();
+      this.spawnParticles(cx, cy, 16, '#fde047', 105, -25);
+      this.spawnParticles(cx, cy, 8, '#ffffff', 75, 0);
+      this.triggerShake(0.09, 1.3);
+      grantDownPogo();
+      this.checkStoryPuzzleCompletion();
+      this.emitHud(true);
+    }
+  }
+
+  private checkStoryPuzzleCompletion() {
+    if (this.storyPuzzlesCompleted) return;
+    if (this.storyPuzzles.length === 0 || this.storyPuzzles.every((pz) => pz.activated)) {
+      this.storyPuzzlesCompleted = true;
+      const stage = this.getCurrentStoryStage();
+      if (stage.gate && !this.storyGateOpen) {
+        this.storyGateOpen = true;
+        sound.playWaveClear();
+        this.triggerShake(0.16, 2.0);
+        this.spawnGrayDebris(
+          stage.gate.x + stage.gate.w / 2,
+          stage.gate.y + stage.gate.h / 2,
+          14,
+          110
+        );
+        this.spawnParticles(
+          stage.gate.x + stage.gate.w / 2,
+          stage.gate.y + stage.gate.h / 2,
+          16,
+          '#7dd3fc',
+          95,
+          -15
+        );
+        this.showBanner('Portão Rúnico Aberto!', 2.0);
+      } else {
+        sound.playWaveClear();
+        this.showBanner('Enigma Resolvido!', 1.8);
+      }
+    }
+  }
+
   private checkSlashHits() {
     const p = this.player;
     const slashBox = this.getSlashRect();
+    const activeHazards = this.getActiveHazards();
+    const activePlatforms = this.getActivePlatforms();
 
     // Check Spike Pogo!
     if (p.slashDir === 'down' && !p.slashHitIds.has(-999)) {
-      for (const h of ARENA_HAZARDS) {
+      for (const h of activeHazards) {
         const spikeTop: Rect = { x: h.x, y: h.y - 4, w: h.w, h: 14 };
         if (rectsOverlap(slashBox, spikeTop)) {
           p.slashHitIds.add(-999);
@@ -1321,11 +2314,26 @@ export class HollowArenaEngine {
           p.canAirDash = true;
           p.canDoubleJump = true;
           sound.playHit(true);
+          haptics.playAttackHit(true);
           this.usedPogoInRun = true;
           this.completeTipEarly('pogo');
           this.onAchievementEvent?.({ type: 'pogo' });
           this.spawnPogoImpactParticles(p.x + p.w / 2, h.y, 'spike');
           break;
+        }
+      }
+    }
+
+    // Check Story Puzzle Nodes
+    if (this.isStoryMode()) {
+      for (let i = 0; i < this.storyPuzzles.length; i++) {
+        const pz = this.storyPuzzles[i];
+        if (this.isFloorPuzzleKind(pz.kind)) continue;
+        const hitKey = -1000 - i;
+        if (p.slashHitIds.has(hitKey)) continue;
+        if (rectsOverlap(slashBox, pz)) {
+          p.slashHitIds.add(hitKey);
+          this.hitStoryPuzzleNode(i, true);
         }
       }
     }
@@ -1343,21 +2351,27 @@ export class HollowArenaEngine {
           p.canAirDash = true;
           p.canDoubleJump = true;
           sound.playHit(true);
+          haptics.playAttackHit(true);
           this.usedPogoInRun = true;
           this.completeTipEarly('pogo');
           this.onAchievementEvent?.({ type: 'pogo' });
           const contactX = clamp(p.x + p.w / 2, e.x + 2, e.x + e.w - 2);
-          this.spawnPogoImpactParticles(contactX, e.y + 3, e.kind === 'boss' ? 'boss' : 'enemy');
+          this.spawnPogoImpactParticles(
+            contactX,
+            e.y + 3,
+            isBossKind(e.kind) ? 'boss' : 'enemy'
+          );
         } else {
           p.vx = (p.slashDir === 'right' ? -1 : 1) * 85;
           sound.playHit(false);
+          haptics.playAttackHit(isBossKind(e.kind));
         }
       }
     }
 
     // Check Stone Wall / Surface Impact (gray pixel sparks)
     if (!p.slashHitIds.has(-998)) {
-      for (const plat of ARENA_PLATFORMS) {
+      for (const plat of activePlatforms) {
         if (p.slashDir === 'left' || p.slashDir === 'right') {
           if (plat.kind !== 'solid') continue;
           if (plat.y >= p.y + p.h - 2 || plat.y + plat.h <= p.y + 2) continue;
@@ -1452,12 +2466,24 @@ export class HollowArenaEngine {
         gravity: 25,
       });
     }
+
+    // Chunky falling stone/chitin debris chips + gray dust cloud from Pogo impact
+    this.spawnCombatDustAndDebris(
+      x,
+      y,
+      variant === 'boss' ? 9 : 6,
+      variant === 'boss' ? 6 : 4,
+      variant === 'boss' ? 120 : 92,
+      0,
+      -0.85
+    );
   }
 
   private damageEnemy(e: Enemy, amount: number, sourceDir: SlashDirection | 'spirit') {
     if (e.hp <= 0) return;
 
-    const isBossCritPogo = e.kind === 'boss' && sourceDir === 'down';
+    const eIsBoss = isBossKind(e.kind);
+    const isBossCritPogo = eIsBoss && sourceDir === 'down';
     const finalDamage = isBossCritPogo ? Math.max(amount, 2) : amount;
 
     e.hp -= finalDamage;
@@ -1502,7 +2528,7 @@ export class HollowArenaEngine {
     if (isBossCritPogo) {
       this.triggerShake(0.18, 3.6);
     } else {
-      this.triggerShake(0.08, e.kind === 'boss' ? 2 : 1.2);
+      this.triggerShake(0.08, eIsBoss ? 2 : 1.2);
     }
 
     const cx = e.x + e.w / 2;
@@ -1515,62 +2541,120 @@ export class HollowArenaEngine {
       this.spawnParticles(cx, cy, 6, '#ff8800', 95, 110);
     }
 
+    // Directional gray dust & stone/carapace debris on every enemy hit
+    const hitNormalX =
+      sourceDir === 'right' ? 1 : sourceDir === 'left' ? -1 : 0;
+    const hitNormalY =
+      sourceDir === 'up'
+        ? -1
+        : sourceDir === 'down'
+          ? -0.65
+          : sourceDir === 'spirit'
+            ? -0.2
+            : -0.35;
+    this.spawnCombatDustAndDebris(
+      cx,
+      sourceDir === 'down' ? e.y + 4 : cy,
+      eIsBoss ? 8 : 5,
+      eIsBoss ? 6 : 4,
+      eIsBoss ? 115 : 88,
+      hitNormalX,
+      hitNormalY
+    );
+
     // Knockback non-bosses
-    if (e.kind !== 'boss') {
-      if (sourceDir === 'right') e.vx = 110;
-      else if (sourceDir === 'left') e.vx = -110;
-      else if (sourceDir === 'up') e.vy = -120;
+    if (!eIsBoss) {
+      if (sourceDir === 'right') {
+        e.vx = 120;
+        e.knockbackTimer = 0.38;
+      } else if (sourceDir === 'left') {
+        e.vx = -120;
+        e.knockbackTimer = 0.38;
+      } else if (sourceDir === 'up') {
+        e.vy = -120;
+        e.knockbackTimer = 0.24;
+      }
     } else {
       // Boss stagger build-up
+      const staggerThreshold =
+        e.kind === 'hollow_vessel' ? 11 : e.kind === 'nailmaster' ? 7 : this.isStoryMode() ? 8 : 10;
       e.staggerDamage = (e.staggerDamage ?? 0) + finalDamage;
-      if (e.staggerDamage >= 10 && e.bossState !== 'staggered' && e.hp > 0) {
+      if (e.staggerDamage >= staggerThreshold && e.bossState !== 'staggered' && e.hp > 0) {
         e.staggerDamage = 0;
         e.bossState = 'staggered';
-        e.aiTimer = 2.6;
+        e.aiTimer = e.kind === 'nailmaster' ? 2.0 : 2.6;
         e.vx = 0;
+        if (!e.onGround) {
+          e.vy = Math.max(e.vy, 280);
+        }
         this.spawnParticles(cx, cy, 16, '#ffd166', 120, 120);
-        this.showBanner('Guardião Atordoado!', 1.5);
+        const staggerLabel =
+          e.kind === 'broken_vessel'
+            ? 'Receptáculo Atordoado!'
+            : e.kind === 'nailmaster'
+              ? 'Mestre Atordoado!'
+              : e.kind === 'hollow_vessel'
+                ? 'Receptáculo Maculado Atordoado!'
+                : 'Guardião Atordoado!';
+        this.showBanner(staggerLabel, 1.5);
       }
     }
 
     if (e.hp <= 0) {
-      this.kills += 1;
-      const points: Record<EnemyKind, number> = {
-        crawlid: 100,
-        vengefly: 150,
-        aspid: 220,
-        husk: 300,
-        boss: 1500,
-      };
-      this.score += Math.round(points[e.kind] * comboMultiplier);
-      this.spawnParticles(cx, cy, e.kind === 'boss' ? 42 : 16, '#ff7b00', 140, 100);
-      this.spawnParticles(cx, cy, e.kind === 'boss' ? 24 : 8, '#ffffff', 120, 60);
-      this.spawnGrayDebris(cx, cy, e.kind === 'boss' ? 36 : 16, e.kind === 'boss' ? 165 : 125);
-      if (e.kind === 'boss') {
-        sound.playVictory();
-        this.triggerShake(0.4, 4);
-      }
-      this.onAchievementEvent?.({
-        type: 'enemy_killed',
-        kind: e.kind,
-        bySpirit: sourceDir === 'spirit',
-        tookDamageVsBoss: this.tookDamageVsBoss,
-        mode: this.runConfig.mode,
-      });
-      this.onBestiaryEvent?.({ type: 'defeat', kind: e.kind });
+      this.finalizeEnemyDeath(e, sourceDir === 'spirit');
     }
 
     this.emitHud(true);
+  }
+
+  private finalizeEnemyDeath(e: Enemy, bySpirit: boolean) {
+    const cx = e.x + e.w / 2;
+    const cy = e.y + e.h / 2;
+    const eIsBoss = isBossKind(e.kind);
+    const comboMultiplier = this.getComboMultiplier();
+    this.kills += 1;
+    const points: Record<EnemyKind, number> = {
+      crawlid: 100,
+      vengefly: 150,
+      aspid: 220,
+      husk: 300,
+      boss: 1500,
+      broken_vessel: 1800,
+      nailmaster: 1200,
+      hollow_vessel: 2500,
+    };
+    this.score += Math.round(points[e.kind] * comboMultiplier);
+    this.spawnParticles(cx, cy, eIsBoss ? 42 : 16, '#ff7b00', 140, 100);
+    this.spawnParticles(cx, cy, eIsBoss ? 24 : 8, '#ffffff', 120, 60);
+    this.spawnGrayDebris(cx, cy, eIsBoss ? 36 : 16, eIsBoss ? 165 : 125);
+    if (eIsBoss) {
+      sound.playVictory();
+      this.triggerShake(0.4, 4);
+      this.lastBossDefeatPos = { x: cx, y: cy };
+    }
+    this.onAchievementEvent?.({
+      type: 'enemy_killed',
+      kind: e.kind,
+      bySpirit,
+      tookDamageVsBoss: this.tookDamageVsBoss,
+      mode: this.runConfig.mode,
+    });
+    this.onBestiaryEvent?.({ type: 'defeat', kind: e.kind });
   }
 
   private damagePlayer(amount: number, knockDir: number, fromSpikes = false) {
     const p = this.player;
     if (p.invulnTimer > 0 || this.phase !== 'PLAYING') return;
 
+    const prevComboMultiplier = this.getComboMultiplier();
+    if (prevComboMultiplier > 1) {
+      this.comboBrokenSeq += 1;
+      this.comboBrokenMultiplier = prevComboMultiplier;
+    }
     this.comboCount = 0;
     this.comboTimer = 0;
 
-    if (this.wave === 3 || this.enemies.some((e) => e.kind === 'boss')) {
+    if (this.wave === 3 || this.enemies.some((e) => isBossKind(e.kind))) {
       this.tookDamageVsBoss = true;
     }
 
@@ -1584,6 +2668,7 @@ export class HollowArenaEngine {
     this.damageFlashTimer = this.damageFlashDuration;
     this.triggerShake(0.22, 3.2);
     sound.playDamage();
+    haptics.playDamage();
     this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, 14, '#ffffff', 125, 90);
     this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, 8, '#07090f', 95, 110);
     this.emitHud(true);
@@ -1609,8 +2694,10 @@ export class HollowArenaEngine {
       e.animTime += dt * enemySpeed;
       if (e.flashTimer > 0) e.flashTimer = Math.max(0, e.flashTimer - dt);
       if ((e.spawnTimer ?? 0) > 0) e.spawnTimer = Math.max(0, (e.spawnTimer ?? 0) - dt);
+      if ((e.knockbackTimer ?? 0) > 0) e.knockbackTimer = Math.max(0, (e.knockbackTimer ?? 0) - dt);
+      if ((e.spikeCooldown ?? 0) > 0) e.spikeCooldown = Math.max(0, (e.spikeCooldown ?? 0) - dt);
 
-      if (e.kind !== 'boss' && enemySpeed >= 1.2 && Math.random() < (enemySpeed - 1.15) * 0.22) {
+      if (!isBossKind(e.kind) && enemySpeed >= 1.2 && Math.random() < (enemySpeed - 1.15) * 0.22) {
         this.particles.push({
           x: e.x + Math.random() * e.w,
           y: e.y + Math.random() * e.h,
@@ -1688,51 +2775,92 @@ export class HollowArenaEngine {
         e.vy = Math.min(320, e.vy + 720 * dt);
         e.aiTimer -= dt;
         const dx = px - ex;
-        if (!(e.windupTimer && e.windupTimer > 0)) {
-          e.facing = dx >= 0 ? 1 : -1;
-        }
-        if (e.onGround) {
-          // Check if a spike pit lies directly ahead of the Husk
-          const probeX = e.facing > 0 ? e.x + e.w + 14 : e.x - 14;
-          const pitAhead = ARENA_HAZARDS.some(
-            (h) => probeX >= h.x - 4 && probeX <= h.x + h.w + 4 && e.y + e.h >= 234
+        const activePlatforms = this.getActivePlatforms();
+        const activeHazards = this.getActiveHazards();
+
+        const isSafeFootSpot = (pxTest: number, footY: number) => {
+          const overSpike = activeHazards.some(
+            (h) => pxTest >= h.x - 4 && pxTest <= h.x + h.w + 4 && footY >= h.y - 10
           );
-          if (pitAhead) {
-            // Leap cleanly over the spike pit
-            e.windupTimer = 0;
-            e.vy = -255;
-            e.vx = e.facing * 145 * Math.min(1.35, enemySpeed);
-            e.aiTimer = 0.7 / enemySpeed;
-            this.spawnParticles(ex, e.y + e.h, 5, '#64748b', 55, 80);
-          } else if (e.windupTimer && e.windupTimer > 0) {
-            e.windupTimer -= dt;
-            e.vx *= 0.7;
-            if (e.windupTimer <= 0) {
-              e.windupTimer = 0;
-              e.vy = -215;
-              e.vx = e.facing * 124 * Math.min(1.5, enemySpeed);
-              e.aiTimer = Math.max(0.55, 1.35 / enemySpeed);
-              this.spawnParticles(ex, e.y + e.h, 6, '#ffb703', 60, 70);
-            }
-          } else if (e.aiTimer <= 0) {
-            const lungeRange = 120 * Math.min(1.45, enemySpeed);
-            if (Math.abs(dx) < lungeRange) {
-              e.windupTimer = Math.max(0.11, 0.24 / enemySpeed);
+          if (overSpike) return false;
+          return activePlatforms.some(
+            (plat) =>
+              pxTest >= plat.x + 2 &&
+              pxTest <= plat.x + plat.w - 2 &&
+              footY >= plat.y - 4 &&
+              footY <= plat.y + 12
+          );
+        };
+
+        if ((e.knockbackTimer ?? 0) > 0) {
+          // Allow knockback arc to carry Husk (e.g. if player pushes it into spikes)
+          e.windupTimer = 0;
+          if (e.onGround) e.vx *= 0.88;
+        } else {
+          if (!(e.windupTimer && e.windupTimer > 0)) {
+            e.facing = dx >= 0 ? 1 : -1;
+          }
+          if (e.onGround) {
+            const aheadEdgeX = e.facing > 0 ? e.x + e.w + 6 : e.x - 6;
+            const aheadStepSafe = isSafeFootSpot(aheadEdgeX, e.y + e.h);
+            const lungeMidX = ex + e.facing * 22;
+            const lungeLandX = ex + e.facing * 48;
+            const canLungeSafely =
+              aheadStepSafe &&
+              isSafeFootSpot(lungeMidX, e.y + e.h) &&
+              isSafeFootSpot(lungeLandX, e.y + e.h);
+
+            if (e.windupTimer && e.windupTimer > 0) {
+              if (!canLungeSafely) {
+                e.windupTimer = 0;
+                e.vx = 0;
+              } else {
+                e.windupTimer -= dt;
+                e.vx *= 0.7;
+                if (e.windupTimer <= 0) {
+                  e.windupTimer = 0;
+                  e.vy = -215;
+                  e.vx = e.facing * 124 * Math.min(1.5, enemySpeed);
+                  e.aiTimer = Math.max(0.55, 1.35 / enemySpeed);
+                  this.spawnParticles(ex, e.y + e.h, 6, '#ffb703', 60, 70);
+                }
+              }
+            } else if (!aheadStepSafe) {
+              // Hold safely at the edge instead of stepping or lunging into spikes
               e.vx = 0;
+              e.aiTimer = Math.min(e.aiTimer, 0.2);
+            } else if (e.aiTimer <= 0) {
+              const lungeRange = 120 * Math.min(1.45, enemySpeed);
+              if (Math.abs(dx) < lungeRange && canLungeSafely) {
+                e.windupTimer = Math.max(0.11, 0.24 / enemySpeed);
+                e.vx = 0;
+              } else {
+                e.vx = e.facing * 52 * enemySpeed;
+                e.aiTimer = Math.max(0.18, 0.4 / enemySpeed);
+              }
             } else {
-              e.vx = e.facing * 52 * enemySpeed;
-              e.aiTimer = Math.max(0.18, 0.4 / enemySpeed);
+              e.vx *= 0.9;
             }
-          } else {
-            e.vx *= 0.9;
           }
         }
-        this.moveGroundEntity(e, dt, false);
+        const preventEdgeFall = (e.knockbackTimer ?? 0) <= 0;
+        this.moveGroundEntity(e, dt, false, preventEdgeFall);
         if (!prevGround && e.onGround) {
           this.spawnParticles(ex, e.y + e.h, 5, '#64748b', 50, 90);
         }
       } else if (e.kind === 'boss') {
         this.updateBoss(e, dt, px);
+      } else if (e.kind === 'broken_vessel') {
+        this.updateBrokenVessel(e, dt, px);
+      } else if (e.kind === 'nailmaster') {
+        this.updateNailmaster(e, dt, px);
+      } else if (e.kind === 'hollow_vessel') {
+        this.updateHollowVessel(e, dt, px);
+      }
+
+      if (e.hp <= 0) {
+        this.enemies.splice(i, 1);
+        continue;
       }
 
       // Contact damage (not while boss is staggered or enemy is materializing)
@@ -1742,16 +2870,23 @@ export class HollowArenaEngine {
     }
   }
 
-  private moveGroundEntity(e: Enemy, dt: number, patrolTurns: boolean) {
+  private moveGroundEntity(
+    e: Enemy,
+    dt: number,
+    patrolTurns: boolean,
+    preventEdgeFall = false
+  ) {
     const patrolSpeed = 42 * this.getSpeedMultiplier();
-    // Look-ahead check before moving so patrolling enemies turn around before spike pits or platform edges
-    if (patrolTurns && e.onGround && Math.abs(e.vx) > 1) {
+    const activePlatforms = this.getActivePlatforms();
+    const activeHazards = this.getActiveHazards();
+    // Look-ahead check before moving so ground enemies don't walk into spike pits or off edges
+    if ((patrolTurns || preventEdgeFall) && e.onGround && Math.abs(e.vx) > 0.5) {
       const nextEdgeX = e.vx > 0 ? e.x + e.w + 3 : e.x - 3;
       const footY = e.y + e.h + 2;
-      const intoPit = ARENA_HAZARDS.some(
+      const intoPit = activeHazards.some(
         (h) => nextEdgeX >= h.x - 2 && nextEdgeX <= h.x + h.w + 2 && e.y + e.h >= h.y - 6
       );
-      const hasGroundAhead = ARENA_PLATFORMS.some(
+      const hasGroundAhead = activePlatforms.some(
         (plat) =>
           nextEdgeX >= plat.x &&
           nextEdgeX <= plat.x + plat.w &&
@@ -1759,13 +2894,18 @@ export class HollowArenaEngine {
           footY <= plat.y + 8
       );
       if (intoPit || !hasGroundAhead) {
-        e.facing = e.vx > 0 ? -1 : 1;
-        e.vx = e.facing * patrolSpeed;
+        if (patrolTurns) {
+          e.facing = e.vx > 0 ? -1 : 1;
+          e.vx = e.facing * patrolSpeed;
+        } else {
+          e.vx = 0;
+          e.windupTimer = 0;
+        }
       }
     }
 
     e.x += e.vx * dt;
-    for (const plat of ARENA_PLATFORMS) {
+    for (const plat of activePlatforms) {
       if (plat.kind !== 'solid') continue;
       if (rectsOverlap(e, plat)) {
         if (e.vx > 0) {
@@ -1784,7 +2924,7 @@ export class HollowArenaEngine {
     e.y += e.vy * dt;
     e.onGround = false;
 
-    for (const plat of ARENA_PLATFORMS) {
+    for (const plat of activePlatforms) {
       if (plat.kind === 'solid') {
         if (rectsOverlap(e, plat)) {
           if (e.vy > 0) {
@@ -1803,14 +2943,49 @@ export class HollowArenaEngine {
       }
     }
 
-    // If an enemy gets knocked into a spike pit, make it survive and hop back onto safe ground
-    for (const h of ARENA_HAZARDS) {
-      if (e.x + e.w > h.x + 2 && e.x < h.x + h.w - 2 && e.y + e.h >= 244) {
-        const pitCenter = h.x + h.w / 2;
-        const escapeDir: 1 | -1 = e.x + e.w / 2 < pitCenter ? -1 : 1;
+    // Spike contact: Husk takes damage if pushed into spikes; launch cleanly toward nearest safe ledge
+    for (const h of activeHazards) {
+      if (e.x + e.w > h.x + 2 && e.x < h.x + h.w - 2 && e.y + e.h >= h.y + 5) {
+        if (e.kind === 'husk' && (e.spikeCooldown ?? 0) <= 0 && e.hp > 0) {
+          e.hp -= 1;
+          e.spikeCooldown = 0.5;
+          e.flashTimer = 0.16;
+          e.windupTimer = 0;
+          sound.playHit(false);
+          this.spawnParticles(e.x + e.w / 2, e.y + e.h - 2, 10, '#ff8800', 95, 90);
+          this.spawnParticles(e.x + e.w / 2, e.y + e.h - 2, 6, '#ffffff', 80, 60);
+          if (e.hp <= 0) {
+            this.finalizeEnemyDeath(e, false);
+            this.emitHud(true);
+            return;
+          }
+          this.emitHud(true);
+        }
+
+        const exCenter = e.x + e.w / 2;
+        const leftSafe = activePlatforms.some(
+          (p2) =>
+            p2.kind === 'solid' &&
+            p2.y <= h.y + 2 &&
+            h.x - 10 >= p2.x &&
+            h.x - 10 <= p2.x + p2.w
+        );
+        const rightSafe = activePlatforms.some(
+          (p2) =>
+            p2.kind === 'solid' &&
+            p2.y <= h.y + 2 &&
+            h.x + h.w + 10 >= p2.x &&
+            h.x + h.w + 10 <= p2.x + p2.w
+        );
+        let escapeDir: 1 | -1;
+        if (leftSafe && !rightSafe) escapeDir = -1;
+        else if (rightSafe && !leftSafe) escapeDir = 1;
+        else escapeDir = exCenter < h.x + h.w / 2 ? -1 : 1;
+
         e.facing = escapeDir;
-        e.vy = -245;
-        e.vx = escapeDir * 115;
+        e.vy = -255;
+        e.vx = escapeDir * 135;
+        e.knockbackTimer = 0.45;
         e.onGround = false;
         break;
       }
@@ -1818,7 +2993,7 @@ export class HollowArenaEngine {
 
     // Hard arena bounds safety clamp
     e.x = clamp(e.x, 16, GAME_WIDTH - 16 - e.w);
-    if (e.y > 238 - e.h && !ARENA_HAZARDS.some((h) => e.x + e.w > h.x && e.x < h.x + h.w)) {
+    if (e.y > 238 - e.h && !activeHazards.some((h) => e.x + e.w > h.x && e.x < h.x + h.w)) {
       e.y = 238 - e.h;
       e.vy = 0;
       e.onGround = true;
@@ -1831,9 +3006,11 @@ export class HollowArenaEngine {
     const baseMode =
       this.runConfig.mode === 'abyss'
         ? 1.18
-        : this.runConfig.mode === 'endless' || this.runConfig.mode === 'classic'
-          ? Math.min(1.85, this.getSpeedMultiplier())
-          : 1.0;
+        : this.runConfig.mode === 'story'
+          ? 0.85
+          : this.runConfig.mode === 'endless' || this.runConfig.mode === 'classic'
+            ? Math.min(1.85, this.getSpeedMultiplier())
+            : 1.0;
     const speedMult = (enraged ? 1.25 : 1.0) * baseMode;
 
     if (enraged && e.bossState !== 'staggered' && Math.random() < 0.25) {
@@ -1892,6 +3069,7 @@ export class HollowArenaEngine {
           e.aiTimer = 0.45 / speedMult;
           e.vx = 0;
           sound.playBossSlam();
+          haptics.playBossSlam();
           this.triggerShake(0.22, 3.2);
           this.spawnParticles(ex, e.y + e.h, 14, '#ff9f1c', 120, 140);
           this.spawnGrayDebris(ex, e.y + e.h - 2, 10, 110);
@@ -1989,8 +3167,9 @@ export class HollowArenaEngine {
         }
         if (e.aiTimer <= 0) {
           sound.playBossSlam();
+          haptics.playBossSlam();
           this.triggerShake(0.18, 2.5);
-          const count = enraged ? 5 : 4;
+          const count = this.isStoryMode() ? (enraged ? 4 : 3) : enraged ? 5 : 4;
           for (let k = 0; k < count; k++) {
             const targetX = 48 + (k + 0.5) * ((GAME_WIDTH - 96) / count);
             this.projectiles.push({
@@ -2015,6 +3194,11 @@ export class HollowArenaEngine {
       }
       case 'staggered': {
         e.vx = 0;
+        if (!e.onGround) {
+          e.vy = Math.min(420, Math.max(e.vy, 240) + 900 * dt);
+          e.aiTimer += dt;
+          break;
+        }
         if (Math.random() < 0.18) {
           this.particles.push({
             x: e.x + 6 + Math.random() * (e.w - 12),
@@ -2057,6 +3241,528 @@ export class HollowArenaEngine {
     }
   }
 
+  private clampBossToArena(e: Enemy) {
+    if (e.x < 18) {
+      e.x = 18;
+      if (e.bossState === 'dashing') e.vx = 0;
+    }
+    if (e.x + e.w > GAME_WIDTH - 18) {
+      e.x = GAME_WIDTH - 18 - e.w;
+      if (e.bossState === 'dashing') e.vx = 0;
+    }
+    e.onGround = false;
+    if (e.y + e.h >= 238) {
+      e.y = 238 - e.h;
+      e.vy = 0;
+      e.onGround = true;
+    }
+  }
+
+  private updateBrokenVessel(e: Enemy, dt: number, playerCenterX: number) {
+    const ex = e.x + e.w / 2;
+    const enraged = e.hp <= e.maxHp * 0.5;
+    const speedMult = enraged ? 1.22 : 1.0;
+
+    if (e.bossState !== 'staggered' && Math.random() < (enraged ? 0.32 : 0.16)) {
+      this.particles.push({
+        x: e.x + 4 + Math.random() * (e.w - 8),
+        y: e.y + Math.random() * 8,
+        vx: (Math.random() - 0.5) * 16,
+        vy: -20 - Math.random() * 22,
+        size: Math.random() > 0.5 ? 2 : 1,
+        color: Math.random() > 0.4 ? '#fb923c' : '#fde68a',
+        alpha: 0.85,
+        life: 0.34,
+        maxLife: 0.34,
+        gravity: -10,
+      });
+    }
+
+    e.vy = Math.min(370, e.vy + 760 * dt);
+    e.aiTimer -= dt;
+
+    switch (e.bossState) {
+      case 'idle': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx *= 0.82;
+        if (e.aiTimer <= 0) {
+          const roll = e.aiPhase % 3;
+          e.aiPhase += 1;
+          if (roll === 0) {
+            e.bossState = 'windup_dash';
+            e.aiTimer = 0.36 / speedMult;
+          } else if (roll === 1) {
+            e.bossState = 'windup_jump';
+            e.aiTimer = 0.34 / speedMult;
+          } else {
+            e.bossState = 'windup_rain';
+            e.aiTimer = 0.44 / speedMult;
+          }
+        }
+        break;
+      }
+      case 'windup_dash': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'dashing';
+          e.vx = e.facing * 265 * speedMult;
+          e.aiTimer = 0.5;
+          sound.playDash();
+          this.spawnParticles(ex, e.y + e.h - 4, 8, '#fb923c', 90, 30);
+        }
+        break;
+      }
+      case 'dashing': {
+        if (Math.random() < 0.55) {
+          this.particles.push({
+            x: ex,
+            y: e.y + 8 + Math.random() * 12,
+            vx: -e.vx * 0.25,
+            vy: -14,
+            size: 2,
+            color: '#fb923c',
+            alpha: 0.85,
+            life: 0.22,
+            maxLife: 0.22,
+            gravity: 30,
+          });
+        }
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.vx = 0;
+          e.aiTimer = 0.48 / speedMult;
+        }
+        break;
+      }
+      case 'windup_jump': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'jumping';
+          e.vy = -305;
+          e.vx = clamp(playerCenterX - ex, -165, 165) * 1.1;
+          e.aiTimer = 1.8;
+          sound.playJump();
+        }
+        break;
+      }
+      case 'jumping': {
+        if (e.onGround && e.vy >= 0) {
+          e.bossState = 'slam_recover';
+          e.aiTimer = 0.36 / speedMult;
+          e.vx = 0;
+          sound.playBossSlam();
+          haptics.playBossSlam();
+          this.triggerShake(0.18, 2.5);
+          this.spawnParticles(ex, e.y + e.h, 12, '#fb923c', 110, 120);
+          for (const dir of [-1, 1]) {
+            this.projectiles.push({
+              id: this.nextId++,
+              from: 'enemy',
+              kind: 'infection_orb',
+              x: ex - 3,
+              y: e.y + e.h - 10,
+              w: 6,
+              h: 6,
+              vx: dir * (135 * speedMult),
+              vy: -115,
+              damage: 1,
+              life: 2.0,
+              hitIds: new Set<number>(),
+            });
+          }
+        }
+        break;
+      }
+      case 'slam_recover': {
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.aiTimer = 0.48 / speedMult;
+        }
+        break;
+      }
+      case 'windup_rain': {
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          sound.playBossSlam();
+          haptics.playBossSlam();
+          this.triggerShake(0.16, 2.2);
+          const count = enraged ? 6 : 4;
+          for (let k = 0; k < count; k++) {
+            const frac = k / (count - 1) - 0.5;
+            this.projectiles.push({
+              id: this.nextId++,
+              from: 'enemy',
+              kind: 'infection_orb',
+              x: ex - 3,
+              y: e.y + 4,
+              w: 6,
+              h: 6,
+              vx: frac * 220,
+              vy: -135 - Math.abs(frac) * 40,
+              damage: 1,
+              life: 2.8,
+              hitIds: new Set<number>(),
+            });
+          }
+          e.bossState = 'idle';
+          e.aiTimer = 0.72 / speedMult;
+        }
+        break;
+      }
+      case 'staggered': {
+        e.vx = 0;
+        if (!e.onGround) {
+          e.vy = Math.min(420, Math.max(e.vy, 240) + 900 * dt);
+          e.aiTimer += dt;
+          break;
+        }
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.aiTimer = 0.5;
+        }
+        break;
+      }
+    }
+
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    this.clampBossToArena(e);
+  }
+
+  private updateNailmaster(e: Enemy, dt: number, playerCenterX: number) {
+    const ex = e.x + e.w / 2;
+    const enraged = e.hp <= e.maxHp * 0.5;
+    const speedMult = enraged ? 1.18 : 1.0;
+
+    e.vy = Math.min(370, e.vy + 760 * dt);
+    e.aiTimer -= dt;
+
+    switch (e.bossState) {
+      case 'idle': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx *= 0.84;
+        if (e.aiTimer <= 0) {
+          const roll = e.aiPhase % 3;
+          e.aiPhase += 1;
+          if (roll === 0) {
+            e.bossState = 'windup_dash';
+            e.aiTimer = 0.42 / speedMult;
+          } else if (roll === 1) {
+            e.bossState = 'windup_jump';
+            e.aiTimer = 0.38 / speedMult;
+          } else {
+            e.bossState = 'windup_rain';
+            e.aiTimer = 0.44 / speedMult;
+          }
+        }
+        break;
+      }
+      case 'windup_dash': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'dashing';
+          e.vx = e.facing * 225 * speedMult;
+          e.aiTimer = 0.52;
+          sound.playDash();
+          sound.playSlash();
+        }
+        break;
+      }
+      case 'dashing': {
+        if (e.aiTimer <= 0) {
+          e.bossState = 'slam_recover';
+          e.vx = 0;
+          e.aiTimer = 0.35;
+          // Great Slash forward shockwave
+          this.projectiles.push({
+            id: this.nextId++,
+            from: 'enemy',
+            kind: 'shockwave',
+            x: ex + e.facing * 8 - 5,
+            y: e.y + e.h - 14,
+            w: 10,
+            h: 14,
+            vx: e.facing * 185 * speedMult,
+            vy: 0,
+            damage: 1,
+            life: 1.6,
+            hitIds: new Set<number>(),
+          });
+        }
+        break;
+      }
+      case 'windup_jump': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'jumping';
+          e.vy = -305;
+          e.vx = clamp(playerCenterX - ex, -155, 155) * 1.05;
+          e.aiTimer = 1.9;
+          sound.playJump();
+        }
+        break;
+      }
+      case 'jumping': {
+        if (e.onGround && e.vy >= 0) {
+          e.bossState = 'slam_recover';
+          e.aiTimer = 0.42 / speedMult;
+          e.vx = 0;
+          sound.playBossSlam();
+          haptics.playBossSlam();
+          this.triggerShake(0.16, 2.2);
+          this.spawnGrayDebris(ex, e.y + e.h - 2, 8, 95);
+          for (const dir of [-1, 1]) {
+            this.projectiles.push({
+              id: this.nextId++,
+              from: 'enemy',
+              kind: 'shockwave',
+              x: ex - 4,
+              y: e.y + e.h - 11,
+              w: 8,
+              h: 11,
+              vx: dir * 155 * speedMult,
+              vy: 0,
+              damage: 1,
+              life: 1.8,
+              hitIds: new Set<number>(),
+            });
+          }
+        }
+        break;
+      }
+      case 'windup_rain': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          sound.playSlash();
+          this.projectiles.push({
+            id: this.nextId++,
+            from: 'enemy',
+            kind: 'shockwave',
+            x: ex + e.facing * 8 - 5,
+            y: e.y + e.h - 14,
+            w: 10,
+            h: 14,
+            vx: e.facing * 200 * speedMult,
+            vy: 0,
+            damage: 1,
+            life: 2.0,
+            hitIds: new Set<number>(),
+          });
+          e.bossState = 'slam_recover';
+          e.aiTimer = 0.34;
+        }
+        break;
+      }
+      case 'slam_recover': {
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.aiTimer = 0.6 / speedMult;
+        }
+        break;
+      }
+      case 'staggered': {
+        e.vx = 0;
+        if (!e.onGround) {
+          e.vy = Math.min(420, Math.max(e.vy, 240) + 900 * dt);
+          e.aiTimer += dt;
+          break;
+        }
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.aiTimer = 0.55;
+        }
+        break;
+      }
+    }
+
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    this.clampBossToArena(e);
+  }
+
+  private updateHollowVessel(e: Enemy, dt: number, playerCenterX: number) {
+    const ex = e.x + e.w / 2;
+    const enraged = e.hp <= e.maxHp * 0.5;
+    const speedMult = enraged ? 1.24 : 1.0;
+
+    if (enraged && e.bossState !== 'staggered' && Math.random() < 0.28) {
+      this.particles.push({
+        x: e.x + Math.random() * e.w,
+        y: e.y + Math.random() * e.h,
+        vx: (Math.random() - 0.5) * 18,
+        vy: -24 - Math.random() * 24,
+        size: Math.random() > 0.5 ? 2 : 1,
+        color: Math.random() > 0.4 ? '#ff7b00' : '#fde68a',
+        alpha: 0.9,
+        life: 0.38,
+        maxLife: 0.38,
+        gravity: -14,
+      });
+    }
+
+    e.vy = Math.min(390, e.vy + 760 * dt);
+    e.aiTimer -= dt;
+
+    switch (e.bossState) {
+      case 'idle': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx *= 0.85;
+        if (e.aiTimer <= 0) {
+          const roll = e.aiPhase % 3;
+          e.aiPhase += 1;
+          if (roll === 0) {
+            e.bossState = 'windup_dash';
+            e.aiTimer = 0.38 / speedMult;
+          } else if (roll === 1) {
+            e.bossState = 'windup_jump';
+            e.aiTimer = 0.36 / speedMult;
+          } else {
+            e.bossState = 'windup_rain';
+            e.aiTimer = 0.45 / speedMult;
+          }
+        }
+        break;
+      }
+      case 'windup_dash': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'dashing';
+          e.vx = e.facing * 270 * speedMult;
+          e.aiTimer = 0.58;
+          sound.playDash();
+          sound.playSlash();
+          this.spawnParticles(ex, e.y + e.h - 6, 10, '#fde68a', 95, 35);
+        }
+        break;
+      }
+      case 'dashing': {
+        if (Math.random() < 0.6) {
+          this.particles.push({
+            x: ex,
+            y: e.y + e.h - 4,
+            vx: -e.vx * 0.25,
+            vy: -20,
+            size: 2,
+            color: '#fb923c',
+            alpha: 0.85,
+            life: 0.24,
+            maxLife: 0.24,
+            gravity: 40,
+          });
+        }
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.vx = 0;
+          e.aiTimer = 0.5 / speedMult;
+        }
+        break;
+      }
+      case 'windup_jump': {
+        e.facing = playerCenterX >= ex ? 1 : -1;
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'jumping';
+          e.vy = -335;
+          e.vx = clamp(playerCenterX - ex, -185, 185) * 1.15;
+          e.aiTimer = 2.0;
+          sound.playJump();
+        }
+        break;
+      }
+      case 'jumping': {
+        if (e.onGround && e.vy >= 0) {
+          e.bossState = 'slam_recover';
+          e.aiTimer = 0.42 / speedMult;
+          e.vx = 0;
+          sound.playBossSlam();
+          haptics.playBossSlam();
+          this.triggerShake(0.24, 3.4);
+          this.spawnParticles(ex, e.y + e.h, 16, '#fb923c', 125, 140);
+          this.spawnGrayDebris(ex, e.y + e.h - 2, 12, 115);
+          for (const dir of [-1, 1]) {
+            this.projectiles.push({
+              id: this.nextId++,
+              from: 'enemy',
+              kind: 'shockwave',
+              x: ex - 6,
+              y: e.y + e.h - 15,
+              w: 12,
+              h: 15,
+              vx: dir * 185 * speedMult,
+              vy: 0,
+              damage: 1,
+              life: 2.2,
+              hitIds: new Set<number>(),
+            });
+          }
+        }
+        break;
+      }
+      case 'slam_recover': {
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.aiTimer = 0.56 / speedMult;
+        }
+        break;
+      }
+      case 'windup_rain': {
+        e.vx = 0;
+        if (e.aiTimer <= 0) {
+          sound.playBossSlam();
+          haptics.playBossSlam();
+          this.triggerShake(0.2, 2.8);
+          const count = enraged ? 6 : 5;
+          for (let k = 0; k < count; k++) {
+            const targetX = 44 + (k + 0.5) * ((GAME_WIDTH - 88) / count);
+            this.projectiles.push({
+              id: this.nextId++,
+              from: 'enemy',
+              kind: 'infection_orb',
+              x: targetX,
+              y: 22,
+              w: 7,
+              h: 7,
+              vx: (Math.random() - 0.5) * 30,
+              vy: 55 + Math.random() * 40,
+              damage: 1,
+              life: 3.4,
+              hitIds: new Set<number>(),
+            });
+          }
+          e.bossState = 'idle';
+          e.aiTimer = 0.72 / speedMult;
+        }
+        break;
+      }
+      case 'staggered': {
+        e.vx = 0;
+        if (!e.onGround) {
+          e.vy = Math.min(420, Math.max(e.vy, 240) + 900 * dt);
+          e.aiTimer += dt;
+          break;
+        }
+        if (e.aiTimer <= 0) {
+          e.bossState = 'idle';
+          e.aiTimer = 0.55;
+        }
+        break;
+      }
+    }
+
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    this.clampBossToArena(e);
+  }
+
   private updateProjectiles(dt: number) {
     const p = this.player;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -2088,6 +3794,17 @@ export class HollowArenaEngine {
       let remove = proj.life <= 0 || proj.x < 12 || proj.x > GAME_WIDTH - 12 || proj.y > 240;
 
       if (!remove && proj.from === 'player') {
+        if (this.isStoryMode()) {
+          for (let pzIdx = 0; pzIdx < this.storyPuzzles.length; pzIdx++) {
+            const pz = this.storyPuzzles[pzIdx];
+            if (this.isFloorPuzzleKind(pz.kind)) continue;
+            const hitKey = -1000 - pzIdx;
+            if (!proj.hitIds.has(hitKey) && rectsOverlap(proj, pz)) {
+              proj.hitIds.add(hitKey);
+              this.hitStoryPuzzleNode(pzIdx, false, proj.vx);
+            }
+          }
+        }
         for (const e of this.enemies) {
           if (!proj.hitIds.has(e.id) && rectsOverlap(proj, e)) {
             proj.hitIds.add(e.id);
@@ -2131,6 +3848,169 @@ export class HollowArenaEngine {
   }
 
   private handleWaveProgression(dt: number) {
+    if (this.isStoryMode()) {
+      const chapter = this.getCurrentStoryChapter();
+      const stage = this.getCurrentStoryStage();
+      if (this.enemies.length > 0) return;
+
+      if (stage.isBossStage) {
+        if (!this.storyBossDefeated) {
+          this.storyBossDefeated = true;
+          this.projectiles = this.projectiles.filter((pr) => pr.from === 'player');
+
+          if (
+            stage.grantsCharmReward &&
+            !this.storyRewardGrantedChapters.has(chapter.chapterNumber)
+          ) {
+            this.storyRewardGrantedChapters.add(chapter.chapterNumber);
+            this.onStoryComplete?.(chapter.chapterNumber);
+          }
+
+          // Drop the Portal Key on the nearest solid ground bed where the boss fell
+          const rawX = this.lastBossDefeatPos?.x ?? 240;
+          let keyCenterX = clamp(rawX, 32, GAME_WIDTH - 32);
+          if (keyCenterX > 128 && keyCenterX < 182) {
+            keyCenterX = keyCenterX < 155 ? 122 : 190;
+          } else if (keyCenterX > 298 && keyCenterX < 350) {
+            keyCenterX = keyCenterX < 324 ? 290 : 358;
+          }
+          // Slightly offset from center campfire if Ch 1-3 so both stand out visually
+          if (this.storyChapterIndex + 1 < STORY_CHAPTERS.length && Math.abs(keyCenterX - 240) < 18) {
+            keyCenterX = 270;
+          }
+          this.storyPortalKey = {
+            x: Math.round(keyCenterX - 6),
+            y: 220,
+            w: 12,
+            h: 14,
+            baseY: 220,
+            bobTime: 0,
+          };
+          this.spawnParticles(keyCenterX, 224, 18, '#fbbf24', 85, -30);
+          this.spawnParticles(keyCenterX, 224, 10, '#ffffff', 60, -20);
+
+          // Ignite optional charm-swap campfire on center floor for Chapters 1-3 (does not heal)
+          if (this.storyChapterIndex + 1 < STORY_CHAPTERS.length) {
+            this.storyCampfirePos = { x: 240, y: 238 };
+            this.spawnParticles(240, 228, 18, '#fb923c', 75, -35);
+            this.spawnParticles(240, 226, 10, '#fde68a', 55, -25);
+          }
+
+          this.showBanner('Chefe Derrotado · Pegue a Chave!', 2.6);
+          this.emitHud(true);
+        }
+
+        // Bob & collect dropped Portal Key
+        if (this.storyPortalKey) {
+          this.storyPortalKey.bobTime += dt;
+          this.storyPortalKey.y =
+            this.storyPortalKey.baseY + Math.sin(this.storyPortalKey.bobTime * 4.5) * 2.5;
+          if (Math.random() < dt * 6) {
+            this.spawnParticles(
+              this.storyPortalKey.x + this.storyPortalKey.w / 2,
+              this.storyPortalKey.y + this.storyPortalKey.h / 2,
+              1,
+              '#fde68a',
+              26,
+              -18
+            );
+          }
+          if (rectsOverlap(this.player, this.storyPortalKey)) {
+            const kx = this.storyPortalKey.x + this.storyPortalKey.w / 2;
+            const ky = this.storyPortalKey.y + this.storyPortalKey.h / 2;
+            this.storyPortalKey = null;
+            this.storyHasPortalKey = true;
+            sound.playWaveClear();
+            haptics.playHeal();
+            this.triggerShake(0.14, 1.8);
+            this.spawnParticles(kx, ky, 16, '#fbbf24', 90, -25);
+            if (stage.exitPortal) {
+              const ex = stage.exitPortal.x + stage.exitPortal.w / 2;
+              const ey = stage.exitPortal.y + stage.exitPortal.h / 2;
+              this.spawnParticles(ex, ey, 20, '#fbbf24', 100, -20);
+              this.spawnParticles(ex, ey, 18, '#7dd3fc', 95, -25);
+            }
+            this.showBanner('Chave obtida · Portal Destrancado!', 2.6);
+            if (this.storyCheckpointSavedThisStage) {
+              this.saveCurrentCampfireCheckpoint(false);
+            }
+            this.emitHud(true);
+          }
+        }
+
+        // Ambient rising Soul sparks from unlocked boss portal
+        if (this.storyHasPortalKey && stage.exitPortal && Math.random() < dt * 8) {
+          this.spawnParticles(
+            stage.exitPortal.x + 4 + Math.random() * (stage.exitPortal.w - 8),
+            stage.exitPortal.y + 4 + Math.random() * (stage.exitPortal.h - 8),
+            1,
+            Math.random() > 0.4 ? '#bae6fd' : '#ffffff',
+            22,
+            -26
+          );
+        }
+
+        // Enter unlocked upper portal to advance chapter (or finish Chapter 4)
+        if (this.storyHasPortalKey && stage.exitPortal && rectsOverlap(this.player, stage.exitPortal)) {
+          sound.playWaveClear();
+          sound.playDoubleJump();
+          haptics.playHeal();
+          if (this.storyChapterIndex + 1 < STORY_CHAPTERS.length) {
+            this.continueToNextStoryChapter();
+            return;
+          }
+          this.activeStoryCheckpoint = null;
+          this.onCheckpointChange?.(null);
+          this.onAchievementEvent?.({ type: 'victory', mode: 'story' });
+          this.setPhase('VICTORY');
+          this.emitHud(true);
+          return;
+        }
+        return;
+      }
+
+      if (!this.storyPuzzlesCompleted) return;
+
+      if (!this.storyPortalReadyAnnounced) {
+        this.storyPortalReadyAnnounced = true;
+        sound.playWaveClear();
+        haptics.playHeal();
+        this.showBanner('Portal Aberto · Entre no Portal!', 2.2);
+        if (stage.exitPortal) {
+          this.spawnParticles(
+            stage.exitPortal.x + stage.exitPortal.w / 2,
+            stage.exitPortal.y + stage.exitPortal.h / 2,
+            18,
+            '#7dd3fc',
+            85,
+            -25
+          );
+        }
+        this.emitHud(true);
+      }
+
+      if (stage.exitPortal && Math.random() < dt * 8) {
+        this.spawnParticles(
+          stage.exitPortal.x + 4 + Math.random() * (stage.exitPortal.w - 8),
+          stage.exitPortal.y + 4 + Math.random() * (stage.exitPortal.h - 8),
+          1,
+          Math.random() > 0.4 ? '#bae6fd' : '#ffffff',
+          22,
+          -26
+        );
+      }
+
+      if (stage.exitPortal && rectsOverlap(this.player, stage.exitPortal)) {
+        sound.playWaveClear();
+        sound.playDoubleJump();
+        haptics.playHeal();
+        if (this.storyStageIndex + 1 < chapter.stages.length) {
+          this.advanceToStoryStage(this.storyStageIndex + 1);
+        }
+      }
+      return;
+    }
+
     if (this.enemies.length > 0) return;
 
     if (this.runConfig.mode !== 'endless' && this.wave >= this.totalWaves) {
@@ -2228,6 +4108,9 @@ export class HollowArenaEngine {
 
   private getEnemyPreviewSize(kind: EnemyKind): { w: number; h: number } {
     if (kind === 'boss') return { w: 34, h: 38 };
+    if (kind === 'hollow_vessel') return { w: 32, h: 40 };
+    if (kind === 'nailmaster') return { w: 28, h: 28 };
+    if (kind === 'broken_vessel') return { w: 26, h: 26 };
     if (kind === 'husk') return { w: 18, h: 22 };
     if (kind === 'aspid') return { w: 16, h: 14 };
     if (kind === 'vengefly') return { w: 14, h: 12 };
@@ -2267,7 +4150,7 @@ export class HollowArenaEngine {
           const dim = this.getEnemyPreviewSize(s.kind);
           const cx = Math.round(s.x + dim.w / 2);
           const cy = Math.round(s.y + dim.h / 2);
-          const isBoss = s.kind === 'boss';
+          const isBoss = isBossKind(s.kind);
           const baseRadius = isBoss ? 24 : 11;
           const outerR = baseRadius * (1.5 - 0.65 * telT);
           const innerR = Math.max(2, baseRadius * 0.45 * telT);
@@ -2288,16 +4171,40 @@ export class HollowArenaEngine {
           ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
           ctx.fill();
 
+          // Outer swirling arc
           ctx.strokeStyle = isBoss ? '#ff6d00' : '#ffd166';
           ctx.lineWidth = isBoss ? 1.6 : 1.1;
           ctx.beginPath();
-          ctx.arc(cx, cy, outerR, this.globalTime * 5, this.globalTime * 5 + Math.PI * 1.45);
+          ctx.arc(cx, cy, outerR, this.globalTime * 5.5, this.globalTime * 5.5 + Math.PI * 1.45);
           ctx.stroke();
 
-          ctx.globalAlpha = 0.7 + telT * 0.3;
+          // Counter-rotating inner vortex ring
+          ctx.strokeStyle = isBoss ? '#ffd166' : '#fff3b0';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(
+            cx,
+            cy,
+            Math.max(2, outerR * 0.62),
+            -this.globalTime * 7.5,
+            -this.globalTime * 7.5 + Math.PI * 1.25
+          );
+          ctx.stroke();
+
+          // Inward-pulling cardinal energy sparks
+          const sparkDist = (1 - telT) * outerR + 2;
+          ctx.fillStyle = isBoss ? '#fde68a' : '#ffffff';
+          for (let k = 0; k < 4; k++) {
+            const ang = this.globalTime * 3.5 + (k * Math.PI) / 2;
+            const sx = Math.round(cx + Math.cos(ang) * sparkDist);
+            const sy = Math.round(cy + Math.sin(ang) * sparkDist);
+            ctx.fillRect(sx - 1, sy - 1, 2, 2);
+          }
+
+          ctx.globalAlpha = 0.75 + telT * 0.25;
           ctx.fillStyle = '#ffffff';
           ctx.beginPath();
-          ctx.arc(cx, cy, innerR * 0.45, 0, Math.PI * 2);
+          ctx.arc(cx, cy, innerR * 0.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
@@ -2307,7 +4214,7 @@ export class HollowArenaEngine {
     // Phase 3: Arena-wide flash ring right as the new wave materializes
     if (this.waveSpawnFlashTimer > 0) {
       const t = clamp(1 - this.waveSpawnFlashTimer / this.waveSpawnFlashDuration, 0, 1);
-      const isBossWave = this.enemies.some((e) => e.kind === 'boss');
+      const isBossWave = this.enemies.some((e) => isBossKind(e.kind));
       ctx.save();
       ctx.globalAlpha = (1 - t) * (isBossWave ? 0.32 : 0.2);
       ctx.strokeStyle = isBossWave ? '#ff7b00' : '#bae6fd';
@@ -2324,7 +4231,7 @@ export class HollowArenaEngine {
 
   public render(ctx: CanvasRenderingContext2D) {
     const sprites = getSprites();
-    const bg = getArenaBackground();
+    const bg = this.getActiveBackground();
 
     ctx.save();
     if (this.shakeTimer > 0) {
@@ -2336,12 +4243,13 @@ export class HollowArenaEngine {
     // 1. Pre-rendered gothic cavern background
     ctx.drawImage(bg, 0, 0);
 
-    // 2. Subtle Cathedral Light Shafts & Flickering Lumafly lantern glow halos
+    // 2. Subtle Cathedral Light Shafts & Flickering Lumafly lantern glow halos (tinted per chapter theme)
+    const atm = getThemeAtmosphere(this.getActiveTheme());
     const shaftCenters = [88, 240, 392];
     for (let i = 0; i < shaftCenters.length; i++) {
       const cx = shaftCenters[i];
       const beamAlpha = 0.025 + Math.sin(this.globalTime * 0.9 + i * 1.4) * 0.012;
-      ctx.fillStyle = `rgba(186, 230, 253, ${beamAlpha.toFixed(3)})`;
+      ctx.fillStyle = `rgba(${atm.shaftRgb}, ${beamAlpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.moveTo(cx - 12, 16);
       ctx.lineTo(cx + 12, 16);
@@ -2354,7 +4262,7 @@ export class HollowArenaEngine {
     for (let i = 0; i < LANTERN_POSITIONS.length; i++) {
       const l = LANTERN_POSITIONS[i];
       const pulse = 0.13 + Math.sin(this.globalTime * 4 + i * 1.7) * 0.04;
-      ctx.fillStyle = `rgba(123, 223, 242, ${pulse})`;
+      ctx.fillStyle = `rgba(${atm.lanternHaloRgb}, ${pulse})`;
       ctx.beginPath();
       ctx.arc(l.x + 1, l.y - 1, 22, 0, Math.PI * 2);
       ctx.fill();
@@ -2398,7 +4306,15 @@ export class HollowArenaEngine {
     }
     ctx.globalAlpha = 1;
 
-    // 3.5. Wave transition portals, soul sweep & spawn flash
+    // 3.5. Story Mode puzzles, conduits, gate, exit portal, dropped key & campfire
+    if (this.isStoryMode()) {
+      this.renderStoryElements(ctx);
+      if (this.storyCampfirePos) {
+        this.renderCampfire(ctx);
+      }
+    }
+
+    // 3.6. Wave transition portals, soul sweep & spawn flash
     this.renderWaveTransition(ctx);
 
     // 4. Enemies & Boss
@@ -2494,6 +4410,71 @@ export class HollowArenaEngine {
       ctx.strokeStyle = `rgba(248, 113, 113, ${(0.55 * intensity).toFixed(3)})`;
       ctx.lineWidth = 5;
       ctx.strokeRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    }
+  }
+
+  private renderCampfire(ctx: CanvasRenderingContext2D) {
+    const cx = this.storyCampfirePos?.x ?? 240;
+    const fy = this.storyCampfirePos?.y ?? 238;
+    const flicker = Math.sin(this.globalTime * 12);
+    const sway = Math.round(Math.sin(this.globalTime * 9) * 1.4);
+
+    // Warm radial hearth glow across the floor and Knight
+    const glowR = 54 + flicker * 4;
+    const grad = ctx.createRadialGradient(cx, fy - 10, 4, cx, fy - 10, glowR);
+    grad.addColorStop(0, 'rgba(251, 146, 60, 0.36)');
+    grad.addColorStop(0.5, 'rgba(234, 88, 12, 0.16)');
+    grad.addColorStop(1, 'rgba(234, 88, 12, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, fy - 10, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Stone ring & crossed charred logs
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(cx - 12, fy - 3, 24, 3);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(cx - 10, fy - 4, 5, 2);
+    ctx.fillRect(cx + 5, fy - 4, 5, 2);
+    ctx.fillStyle = '#451a03';
+    ctx.fillRect(cx - 8, fy - 6, 16, 4);
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(cx - 6, fy - 7, 12, 2);
+
+    // Crackling multi-layer pixel flame
+    const tall = Math.round(13 + flicker * 2.5);
+    ctx.fillStyle = '#ea580c';
+    ctx.fillRect(cx - 6, fy - 12, 12, 7);
+    ctx.fillRect(cx - 4 + sway, fy - 5 - tall, 8, tall);
+
+    ctx.fillStyle = '#fb923c';
+    ctx.fillRect(cx - 4, fy - 11, 8, 6);
+    ctx.fillRect(cx - 3 + sway, fy - 4 - Math.round(tall * 0.8), 6, Math.round(tall * 0.75));
+
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(cx - 2, fy - 9, 4, 5);
+    ctx.fillRect(cx - 1 + sway, fy - 4 - Math.round(tall * 0.52), 2, Math.round(tall * 0.5));
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(cx - 1, fy - 7, 2, 3);
+
+    // Crisp upward prompt glyph above campfire when player stands nearby
+    if (this.phase === 'PLAYING' && this.storyNearCampfire) {
+      const bob = Math.round(Math.sin(this.globalTime * 9) * 1.5);
+      const py = fy - 32 + bob;
+      ctx.fillStyle = '#050811';
+      ctx.fillRect(cx - 6, py - 6, 12, 11);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(cx - 5, py - 5, 10, 1);
+      ctx.fillRect(cx - 5, py + 3, 10, 1);
+      ctx.fillRect(cx - 5, py - 5, 1, 9);
+      ctx.fillRect(cx + 4, py - 5, 1, 9);
+      // Up arrow pixel icon
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(cx - 1, py - 3, 2, 1);
+      ctx.fillRect(cx - 2, py - 2, 4, 1);
+      ctx.fillRect(cx - 3, py - 1, 6, 1);
+      ctx.fillRect(cx - 1, py, 2, 2);
     }
   }
 
@@ -2682,7 +4663,16 @@ export class HollowArenaEngine {
             ? clamp(1 - (introElapsed - 0.28) / 0.22, 0.1, 1)
             : 1;
       ctx.save();
-      ctx.globalAlpha = portalAlpha * 0.92;
+      ctx.globalAlpha = portalAlpha * 0.35;
+      const riftGlow = ctx.createRadialGradient(240, 152, 2, 240, 152, 26 * portalScale);
+      riftGlow.addColorStop(0, '#bae6fd');
+      riftGlow.addColorStop(1, 'rgba(125, 211, 252, 0)');
+      ctx.fillStyle = riftGlow;
+      ctx.beginPath();
+      ctx.arc(240, 152, 26 * portalScale, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = portalAlpha * 0.94;
       ctx.fillStyle = '#050812';
       ctx.beginPath();
       ctx.ellipse(240, 152, 16 * portalScale, 5 * portalScale, 0, 0, Math.PI * 2);
@@ -2691,12 +4681,34 @@ export class HollowArenaEngine {
       ctx.strokeStyle = '#7dd3fc';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.ellipse(240, 152, 18 * portalScale, 5.5 * portalScale, 0, 0, Math.PI * 2);
+      ctx.ellipse(
+        240,
+        152,
+        18 * portalScale,
+        5.5 * portalScale,
+        0,
+        this.globalTime * 8,
+        this.globalTime * 8 + Math.PI * 1.6
+      );
       ctx.stroke();
 
-      ctx.globalAlpha = portalAlpha * 0.45;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(
+        240,
+        152,
+        11 * portalScale,
+        3.2 * portalScale,
+        0,
+        -this.globalTime * 11,
+        -this.globalTime * 11 + Math.PI * 1.4
+      );
+      ctx.stroke();
+
+      ctx.globalAlpha = portalAlpha * 0.55;
       ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(239, 152, 2, Math.round(14 * portalScale));
+      ctx.fillRect(239, 152, 2, Math.round(16 * portalScale));
       ctx.restore();
     }
 
@@ -2836,9 +4848,13 @@ export class HollowArenaEngine {
     }
 
     // Dynamic Pogo-ready pixel indicator above Knight when positioned over spikes
-    const pogoHazard = !inIntro ? this.getPogoTargetHazard() : null;
-    if (pogoHazard) {
-      this.renderPogoIndicator(ctx, pogoHazard);
+    if (this.phase !== 'CAMPFIRE') {
+      const pogoHazard = !inIntro ? this.getPogoTargetHazard() : null;
+      if (pogoHazard) {
+        this.renderPogoIndicator(ctx, pogoHazard);
+      } else if (!inIntro && this.shouldShowPogoAirHint()) {
+        this.renderPogoEncourageArrow(ctx);
+      }
     }
   }
 
@@ -2878,6 +4894,40 @@ export class HollowArenaEngine {
     ctx.fillRect(targetX, hazard.y - 2, 10, 1);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(targetX + 3, hazard.y - 2, 4, 1);
+
+    ctx.restore();
+  }
+
+  private renderPogoEncourageArrow(ctx: CanvasRenderingContext2D) {
+    const p = this.player;
+    const cx = Math.round(p.x + p.w / 2);
+    const downBounce = Math.round(Math.abs(Math.sin(this.globalTime * 7.5)) * 2.4);
+    const topY = Math.max(4, Math.round(p.y - 13 + downBounce));
+    const fade = clamp(this.pogoEncourageAirRemaining / 2, 0, 1);
+    const pulse = (0.72 + Math.sin(this.globalTime * 14) * 0.28) * fade;
+
+    ctx.save();
+    ctx.globalAlpha = pulse;
+
+    // 1px dark contrast backing so the small arrow reads cleanly over cavern backgrounds
+    ctx.fillStyle = '#05070d';
+    ctx.fillRect(cx - 2, topY - 1, 4, 4);
+    ctx.fillRect(cx - 4, topY + 2, 8, 2);
+    ctx.fillRect(cx - 3, topY + 4, 6, 2);
+    ctx.fillRect(cx - 2, topY + 6, 4, 2);
+    ctx.fillRect(cx - 1, topY + 8, 2, 1);
+
+    // Luminous Soul-cyan downward arrow shaft & head
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillRect(cx - 1, topY, 2, 3);
+    ctx.fillRect(cx - 3, topY + 3, 6, 1);
+    ctx.fillRect(cx - 2, topY + 4, 4, 2);
+    ctx.fillRect(cx - 1, topY + 6, 2, 2);
+
+    // Bright white pixel core
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(cx - 1, topY + 1, 2, 3);
+    ctx.fillRect(cx - 1, topY + 4, 2, 1);
 
     ctx.restore();
   }
@@ -2923,8 +4973,53 @@ export class HollowArenaEngine {
       } else {
         sprite = Math.floor(e.animTime * 3) % 2 === 0 ? sprites.boss_idle : sprites.boss_idle_2;
       }
+    } else if (e.kind === 'broken_vessel') {
+      if (e.bossState === 'staggered') {
+        sprite = sprites.bv_stagger;
+      } else if (e.bossState === 'windup_dash' || e.bossState === 'windup_jump') {
+        sprite = sprites.bv_windup;
+      } else if (e.bossState === 'windup_rain') {
+        sprite = sprites.bv_cast;
+      } else if (e.bossState === 'dashing') {
+        sprite = sprites.bv_dash;
+      } else if (e.bossState === 'jumping') {
+        sprite = sprites.bv_jump;
+      } else {
+        sprite = Math.floor(e.animTime * 4) % 2 === 0 ? sprites.bv_idle_1 : sprites.bv_idle_2;
+      }
+    } else if (e.kind === 'nailmaster') {
+      const pfx = e.bossVariant === 'secondary' ? 'nm2_' : 'nm_';
+      if (e.bossState === 'staggered') {
+        sprite = sprites[`${pfx}stagger`];
+      } else if (e.bossState === 'windup_dash' || e.bossState === 'windup_jump') {
+        sprite = sprites[`${pfx}windup`];
+      } else if (e.bossState === 'windup_rain' || e.bossState === 'slam_recover') {
+        sprite = sprites[`${pfx}slash`];
+      } else if (e.bossState === 'dashing') {
+        sprite = sprites[`${pfx}dash`];
+      } else if (e.bossState === 'jumping') {
+        sprite = sprites[`${pfx}jump`];
+      } else {
+        sprite =
+          Math.floor(e.animTime * 4) % 2 === 0 ? sprites[`${pfx}idle_1`] : sprites[`${pfx}idle_2`];
+      }
+    } else if (e.kind === 'hollow_vessel') {
+      if (e.bossState === 'staggered') {
+        sprite = sprites.hv_stagger;
+      } else if (e.bossState === 'windup_dash' || e.bossState === 'windup_jump') {
+        sprite = sprites.hv_windup;
+      } else if (e.bossState === 'windup_rain') {
+        sprite = sprites.hv_cast;
+      } else if (e.bossState === 'dashing') {
+        sprite = sprites.hv_lunge;
+      } else if (e.bossState === 'jumping' || e.bossState === 'slam_recover') {
+        sprite = sprites.hv_jump;
+      } else {
+        sprite = Math.floor(e.animTime * 3) % 2 === 0 ? sprites.hv_idle_1 : sprites.hv_idle_2;
+      }
     }
 
+    const eIsBoss = isBossKind(e.kind);
     const flash = e.flashTimer > 0;
     const img =
       e.facing >= 0
@@ -2940,10 +5035,14 @@ export class HollowArenaEngine {
         ? e.facing >= 0
           ? 6
           : sprite.w - e.w - 6
-        : Math.round((sprite.w - e.w) / 2);
+        : eIsBoss
+          ? e.facing >= 0
+            ? 3
+            : sprite.w - e.w - 3
+          : Math.round((sprite.w - e.w) / 2);
     const oy = Math.round(sprite.h - e.h);
     const jitterX =
-      e.kind === 'boss' &&
+      eIsBoss &&
       (e.bossState === 'windup_jump' ||
         e.bossState === 'windup_dash' ||
         e.bossState === 'windup_rain')
@@ -2951,7 +5050,7 @@ export class HollowArenaEngine {
         : 0;
 
     // Boss windup, rain, dash, slam, and stagger visual cues
-    if (e.kind === 'boss') {
+    if (eIsBoss) {
       const isWindup =
         e.bossState === 'windup_dash' ||
         e.bossState === 'windup_jump' ||
@@ -3021,7 +5120,7 @@ export class HollowArenaEngine {
         ctx.ellipse(maceX, groundY - 2, 6 + expand, 2.5, 0, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Heavy overhead mace slam swing trail arc
+        // Heavy overhead mace/nail slam swing trail arc
         if (e.aiTimer > 0.24) {
           ctx.globalAlpha = clamp((e.aiTimer - 0.24) / 0.21, 0, 1) * 0.75;
           ctx.strokeStyle = '#fff3b0';
@@ -3038,7 +5137,7 @@ export class HollowArenaEngine {
       }
     }
 
-    if (e.kind === 'boss') {
+    if (eIsBoss) {
       let scaleX = 1;
       let scaleY = 1;
       if (e.bossState === 'idle') {
@@ -3098,7 +5197,7 @@ export class HollowArenaEngine {
 
       // Dash windup glowing eye-slit telegraph flare
       if (e.bossState === 'windup_dash') {
-        const eyeX = Math.round(e.x + (e.facing >= 0 ? 18 : 14)) + jitterX;
+        const eyeX = Math.round(e.x + (e.facing >= 0 ? Math.round(e.w * 0.55) : Math.round(e.w * 0.42))) + jitterX;
         const eyeY = Math.round(e.y + 9);
         ctx.save();
         ctx.globalAlpha = 0.9;
@@ -3164,7 +5263,7 @@ export class HollowArenaEngine {
     }
 
     // Critical Boss Pogo white flash burst aura & pixel cross glint
-    if (e.kind === 'boss' && e.flashTimer > 0.1) {
+    if (eIsBoss && e.flashTimer > 0.1) {
       const cx = Math.round(e.x + e.w / 2);
       const cy = Math.round(e.y + 6);
       const alpha = clamp((e.flashTimer - 0.1) / 0.09, 0, 1);
@@ -3251,5 +5350,672 @@ export class HollowArenaEngine {
     ctx.fillRect(tipX - 1, tipY - 1, 2, 2);
 
     ctx.restore();
+  }
+
+  private renderStoryElements(ctx: CanvasRenderingContext2D) {
+    const stage = this.getCurrentStoryStage();
+    const targetRect = stage.gate ?? stage.exitPortal;
+
+    // 1. Subtle floor/air energy conduits connecting puzzle nodes to the stage gate or exit portal
+    if (targetRect && this.storyPuzzles.length > 0) {
+      const tx = Math.round(targetRect.x + targetRect.w / 2);
+      const ty = Math.round(targetRect.y + targetRect.h / 2);
+      for (const pz of this.storyPuzzles) {
+        const px = Math.round(pz.x + pz.w / 2);
+        const py = Math.round(pz.y + pz.h / 2);
+        ctx.save();
+        ctx.strokeStyle = pz.activated ? '#7dd3fc' : '#1e293b';
+        ctx.globalAlpha = pz.activated ? 0.38 + Math.sin(this.globalTime * 6) * 0.12 : 0.35;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 2. Exit Portal (sealed stone arch / padlocked boss portal / swirling Soul vortex)
+    if (stage.exitPortal) {
+      const ep = stage.exitPortal;
+      const open = stage.isBossStage
+        ? this.storyHasPortalKey
+        : this.storyPuzzlesCompleted && this.enemies.length === 0;
+      const cx = Math.round(ep.x + ep.w / 2);
+      const cy = Math.round(ep.y + ep.h / 2);
+      const t = this.globalTime;
+
+      // Ambient portal aura behind stone archway when open
+      if (open) {
+        const auraR = 26 + Math.sin(t * 4.5) * 3.5;
+        const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, auraR);
+        grad.addColorStop(0, 'rgba(186, 230, 253, 0.42)');
+        grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.18)');
+        grad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Carved stone archway frame + lintel
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(ep.x - 3, ep.y - 3, ep.w + 6, ep.h + 3);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ep.x - 1, ep.y - 1, ep.w + 2, ep.h + 1);
+      ctx.fillStyle = '#050812';
+      ctx.fillRect(ep.x, ep.y, ep.w, ep.h);
+
+      // Glowing archway keystone & pillar runes
+      ctx.fillStyle = open ? '#bae6fd' : stage.isBossStage ? '#f59e0b' : '#475569';
+      ctx.fillRect(ep.x - 3, ep.y - 4, ep.w + 6, 2);
+      for (let r = 0; r < 4; r++) {
+        const runeY = ep.y + 4 + r * 7;
+        const wave = Math.sin(t * 6 - r * 0.9);
+        if (open) {
+          ctx.fillStyle = wave > 0.2 ? '#ffffff' : '#38bdf8';
+        } else if (stage.isBossStage) {
+          ctx.fillStyle = wave > 0.35 ? '#fbbf24' : '#78350f';
+        } else {
+          ctx.fillStyle = wave > 0.4 ? '#64748b' : '#334155';
+        }
+        ctx.fillRect(ep.x - 2, runeY, 1, 3);
+        ctx.fillRect(ep.x + ep.w + 1, runeY, 1, 3);
+      }
+
+      if (open) {
+        const pulse = 0.78 + Math.sin(t * 6.5) * 0.22;
+
+        // Clip vortex & wisps cleanly inside stone portal interior
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(ep.x, ep.y, ep.w, ep.h);
+        ctx.clip();
+
+        // Deep glowing abyssal gradient inside threshold
+        const innerGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, ep.h * 0.6);
+        innerGrad.addColorStop(0, 'rgba(224, 242, 254, 0.52)');
+        innerGrad.addColorStop(0.45, 'rgba(56, 189, 248, 0.32)');
+        innerGrad.addColorStop(1, 'rgba(5, 8, 18, 0.95)');
+        ctx.fillStyle = innerGrad;
+        ctx.fillRect(ep.x, ep.y, ep.w, ep.h);
+
+        // Counter-rotating swirling elliptical vortex arcs (3 concentric rings)
+        const rings = [
+          { rx: ep.w * 0.44, ry: ep.h * 0.43, speed: 3.4, arc: Math.PI * 1.35, color: '#38bdf8', lw: 1.5 },
+          { rx: ep.w * 0.31, ry: ep.h * 0.31, speed: -5.1, arc: Math.PI * 1.45, color: '#bae6fd', lw: 1.3 },
+          { rx: ep.w * 0.18, ry: ep.h * 0.19, speed: 7.4, arc: Math.PI * 1.25, color: '#ffffff', lw: 1.1 },
+        ];
+        for (const ring of rings) {
+          const ang = t * ring.speed;
+          ctx.globalAlpha = 0.88 * pulse;
+          ctx.strokeStyle = ring.color;
+          ctx.lineWidth = ring.lw;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, ring.rx, ring.ry, 0, ang, ang + ring.arc);
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.45 * pulse;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, ring.rx, ring.ry, 0, ang + Math.PI, ang + Math.PI + ring.arc * 0.55);
+          ctx.stroke();
+        }
+
+        // Shimmering undulating Soul core rift down the center
+        ctx.globalAlpha = 0.92;
+        for (let row = -9; row <= 9; row += 2) {
+          const sway = Math.round(Math.sin(t * 9 + row * 0.45) * 1.3);
+          const halfW = Math.abs(row) < 4 ? 2 : 1;
+          ctx.fillStyle = Math.abs(row) < 5 ? '#ffffff' : '#bae6fd';
+          ctx.fillRect(cx - halfW + sway, cy + row, halfW * 2, 2);
+        }
+
+        // Orbiting inner energy specks swirling in spiral
+        for (let m = 0; m < 6; m++) {
+          const phase = t * 4.2 + (m * Math.PI) / 3;
+          const distFrac = 0.45 + 0.45 * Math.sin(t * 2.5 + m * 1.7);
+          const mx = Math.round(cx + Math.cos(phase) * (ep.w * 0.36 * distFrac));
+          const my = Math.round(cy + Math.sin(phase) * (ep.h * 0.38 * distFrac));
+          ctx.globalAlpha = 0.75 + 0.25 * Math.sin(t * 8 + m);
+          ctx.fillStyle = m % 2 === 0 ? '#ffffff' : '#7dd3fc';
+          ctx.fillRect(mx, my, m % 3 === 0 ? 2 : 1, m % 3 === 0 ? 2 : 1);
+        }
+
+        ctx.restore();
+
+        // Rising Soul wisps escaping above the portal arch & floor shimmer
+        ctx.save();
+        for (let w = 0; w < 3; w++) {
+          const rise = ((t * 18 + w * 11) % 16);
+          const wx = Math.round(cx + Math.sin(t * 5 + w * 2.2) * 5);
+          const wy = Math.round(ep.y + 4 - rise);
+          ctx.globalAlpha = clamp(1 - rise / 16, 0, 1) * 0.8;
+          ctx.fillStyle = w === 0 ? '#ffffff' : '#bae6fd';
+          ctx.fillRect(wx, wy, 1, 2);
+        }
+
+        // Threshold floor pulse bar
+        ctx.globalAlpha = 0.65 * pulse;
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillRect(ep.x + 2, ep.y + ep.h - 1, ep.w - 4, 1);
+
+        // Bobbing cyan indicator chevron above open portal
+        const bob = Math.round(Math.sin(t * 8) * 1.5);
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(cx - 3, ep.y - 10 + bob, 6, 1);
+        ctx.fillRect(cx - 2, ep.y - 9 + bob, 4, 1);
+        ctx.fillRect(cx - 1, ep.y - 8 + bob, 2, 1);
+        ctx.restore();
+      } else if (stage.isBossStage) {
+        // Iron chains & golden padlock sealing the upper boss portal with subtle glint
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(ep.x + 2, ep.y + 8, ep.w - 4, 2);
+        ctx.fillRect(ep.x + 2, ep.y + ep.h - 10, ep.w - 4, 2);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(cx - 1, ep.y + 2, 2, ep.h - 4);
+
+        const glint = Math.sin(t * 4) > 0.7;
+        // Padlock body & shackle
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(cx - 3, cy - 6, 6, 1);
+        ctx.fillRect(cx - 4, cy - 5, 2, 4);
+        ctx.fillRect(cx + 2, cy - 5, 2, 4);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(cx - 5, cy - 1, 10, 8);
+        ctx.fillStyle = glint ? '#ffffff' : '#fde68a';
+        ctx.fillRect(cx - 4, cy, 8, 2);
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(cx - 1, cy + 2, 2, 3);
+      } else {
+        // Dormant faint mist swirl inside sealed puzzle portal
+        const mistPhase = t * 1.8;
+        ctx.save();
+        ctx.globalAlpha = 0.3 + Math.sin(t * 3) * 0.12;
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, ep.w * 0.3, ep.h * 0.32, 0, mistPhase, mistPhase + Math.PI * 1.2);
+        ctx.stroke();
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(cx - 1, cy - 3, 2, 6);
+        ctx.restore();
+      }
+    }
+
+    // 2.5. Dropped Golden Portal Key (post-boss pickup)
+    if (this.storyPortalKey) {
+      const k = this.storyPortalKey;
+      const kx = Math.round(k.x + k.w / 2);
+      const ky = Math.round(k.y + k.h / 2);
+      const pulse = 0.72 + Math.sin(this.globalTime * 7) * 0.25;
+
+      ctx.save();
+      ctx.globalAlpha = 0.28 * pulse;
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(kx, ky, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Pixel-art Golden Key (bow ring, shaft, double teeth)
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(kx - 4, ky - 6, 8, 6);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(kx - 3, ky - 5, 6, 4);
+      ctx.fillStyle = '#090d18';
+      ctx.fillRect(kx - 1, ky - 4, 2, 2);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(kx - 2, ky - 5, 2, 1);
+
+      // Shaft & key teeth
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(kx - 1, ky, 2, 7);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(kx - 1, ky, 1, 6);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(kx + 1, ky + 3, 3, 2);
+      ctx.fillRect(kx + 1, ky + 6, 2, 1);
+    }
+
+    // 3. Ornate Iron & Runic Portcullis Gate
+    if (stage.gate) {
+      const g = stage.gate;
+      const gx = Math.round(g.x + g.w / 2);
+      const gy = Math.round(g.y + g.h / 2);
+      const t = this.globalTime;
+
+      if (!this.storyGateOpen) {
+        const pulse = 0.72 + Math.sin(t * 5.2) * 0.28;
+
+        // Warm amber ambient seal aura around central lock crest
+        ctx.save();
+        const aura = ctx.createRadialGradient(gx, gy, 2, gx, gy, 22);
+        aura.addColorStop(0, `rgba(251, 191, 36, ${0.26 * pulse})`);
+        aura.addColorStop(0.55, `rgba(245, 158, 11, ${0.1 * pulse})`);
+        aura.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(gx, gy, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Dark shadowed recess behind gate bars
+        ctx.fillStyle = '#050812';
+        ctx.fillRect(g.x + 2, g.y + 4, g.w - 4, g.h - 8);
+
+        // Twin inner forged vertical portcullis bars with metallic highlight edge
+        for (const barX of [g.x + 4, g.x + g.w - 6]) {
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(barX, g.y + 4, 2, g.h - 8);
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(barX, g.y + 5, 1, g.h - 10);
+        }
+
+        // Faint vertical energy seam down gate center
+        ctx.fillStyle = pulse > 0.78 ? '#fde68a' : '#b45309';
+        ctx.fillRect(gx - 1, g.y + 5, 2, g.h - 10);
+
+        // Outer heavy dark-iron side pilasters with beveled highlight
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(g.x - 1, g.y + 3, 4, g.h - 6);
+        ctx.fillRect(g.x + g.w - 3, g.y + 3, 4, g.h - 6);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(g.x, g.y + 4, 2, g.h - 8);
+        ctx.fillRect(g.x + g.w - 2, g.y + 4, 2, g.h - 8);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(g.x, g.y + 4, 1, g.h - 8);
+        ctx.fillRect(g.x + g.w - 2, g.y + 4, 1, g.h - 8);
+
+        // Horizontal forged crossbeams & metallic rivets
+        for (const frac of [0.22, 0.78]) {
+          const beamY = Math.round(g.y + g.h * frac);
+          ctx.fillStyle = '#090d18';
+          ctx.fillRect(g.x - 1, beamY - 2, g.w + 2, 5);
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(g.x, beamY - 1, g.w, 3);
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(g.x, beamY - 1, g.w, 1);
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillRect(g.x + 1, beamY, 1, 1);
+          ctx.fillRect(g.x + g.w - 2, beamY, 1, 1);
+        }
+
+        // Top carved stone lintel & bottom anchored plinth
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(g.x - 2, g.y, g.w + 4, 5);
+        ctx.fillRect(g.x - 2, g.y + g.h - 5, g.w + 4, 5);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(g.x - 1, g.y + 1, g.w + 2, 3);
+        ctx.fillRect(g.x - 1, g.y + g.h - 4, g.w + 2, 3);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(g.x - 1, g.y + 1, g.w + 2, 1);
+        ctx.fillRect(g.x - 1, g.y + g.h - 4, g.w + 2, 1);
+
+        // Central Ornate Octagonal Runic Lock Crest & Glowing Sigil
+        ctx.fillStyle = '#050812';
+        ctx.fillRect(gx - 7, gy - 8, 14, 16);
+        ctx.fillRect(gx - 8, gy - 6, 16, 12);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(gx - 6, gy - 7, 12, 14);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(gx - 5, gy - 6, 10, 1);
+        ctx.fillRect(gx - 6, gy - 5, 1, 10);
+
+        // Lock core cavity & pulsing diamond sigil
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(gx - 4, gy - 5, 8, 10);
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(gx - 3, gy - 4, 6, 8);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(gx - 2, gy - 3, 4, 6);
+        ctx.fillRect(gx - 3, gy - 1, 6, 2);
+        ctx.fillStyle = pulse > 0.72 ? '#fffbeb' : '#fde68a';
+        ctx.fillRect(gx - 1, gy - 2, 2, 4);
+
+        // Small glowing runic pips on top & bottom crossbeams
+        ctx.fillStyle = pulse > 0.75 ? '#fde68a' : '#f59e0b';
+        ctx.fillRect(gx - 1, Math.round(g.y + g.h * 0.22), 2, 1);
+        ctx.fillRect(gx - 1, Math.round(g.y + g.h * 0.78), 2, 1);
+      } else {
+        // Retracted portcullis teeth under top lintel & glowing cyan open-threshold plinth
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(g.x - 2, g.y, g.w + 4, 4);
+        ctx.fillRect(g.x - 2, g.y + g.h - 4, g.w + 4, 4);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(g.x + 3, g.y + 4, 2, 3);
+        ctx.fillRect(g.x + g.w - 5, g.y + 4, 2, 3);
+
+        ctx.save();
+        ctx.globalAlpha = 0.55 + Math.sin(t * 5) * 0.2;
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(g.x + 1, g.y + 2, g.w - 2, 1);
+        ctx.fillRect(g.x + 1, g.y + g.h - 3, g.w - 2, 1);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillRect(gx - 2, g.y + g.h - 3, 4, 1);
+        ctx.restore();
+      }
+    }
+
+    // 4. Puzzle Nodes (flush-mounted onto platforms)
+    const nextOrderExpected = this.storyOrderProgress + 1;
+    for (const pz of this.storyPuzzles) {
+      const cx = Math.round(pz.x + pz.w / 2);
+      const pulse = Math.sin(this.globalTime * 6 + pz.x * 0.1);
+
+      if (pz.kind === 'rune_seal') {
+        // Anchored carved stone pedestal resting flush at pz.y + pz.h
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x, pz.y + pz.h - 4, pz.w, 4);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pz.x + 1, pz.y + pz.h - 3, pz.w - 2, 3);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(pz.x + 2, pz.y + pz.h - 4, pz.w - 4, 1);
+
+        if (!pz.activated) {
+          const floatY = Math.round(pz.y + 1 + pulse * 1.1);
+          ctx.fillStyle = '#fb923c';
+          ctx.fillRect(cx - 4, floatY + 2, 8, 8);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(cx - 2, floatY, 4, 12);
+          ctx.fillStyle = '#fffbeb';
+          ctx.fillRect(cx - 1, floatY + 3, 2, 5);
+        } else {
+          // Shattered cyan crystal core
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(cx - 3, pz.y + pz.h - 7, 2, 3);
+          ctx.fillRect(cx + 1, pz.y + pz.h - 8, 2, 4);
+          ctx.fillStyle = '#e0f2fe';
+          ctx.fillRect(cx - 1, pz.y + pz.h - 6, 2, 2);
+        }
+      } else if (pz.kind === 'order_orb') {
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x, pz.y + pz.h - 4, pz.w, 4);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pz.x + 1, pz.y + pz.h - 3, pz.w - 2, 3);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(pz.x + 2, pz.y + pz.h - 4, pz.w - 4, 1);
+
+        const isNext = !pz.activated && pz.orderIndex === nextOrderExpected;
+        const floatY = Math.round(pz.y + 2 + pulse * 1.1);
+        const orbColor = pz.activated
+          ? '#7dd3fc'
+          : pz.flashTimer > 0 && !pz.activated
+            ? '#ef4444'
+            : isNext
+              ? '#fbbf24'
+              : '#64748b';
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(cx - 5, floatY - 1, 10, 10);
+        ctx.fillStyle = orbColor;
+        ctx.fillRect(cx - 4, floatY, 8, 8);
+        ctx.fillStyle = pz.activated ? '#ffffff' : isNext ? '#fef3c7' : '#cbd5e1';
+        ctx.fillRect(cx - 2, floatY + 2, 4, 4);
+
+        // Crisp Roman numeral I, II, or III above orb
+        const numY = floatY - 7;
+        const count = pz.orderIndex ?? 1;
+        const totalW = count * 3 - 1;
+        const startX = cx - Math.floor(totalW / 2);
+        ctx.fillStyle = pz.activated ? '#bae6fd' : isNext ? '#fde68a' : '#94a3b8';
+        ctx.fillRect(startX - 1, numY - 1, totalW + 2, 1);
+        ctx.fillRect(startX - 1, numY + 5, totalW + 2, 1);
+        for (let b = 0; b < count; b++) {
+          ctx.fillRect(startX + b * 3, numY, 2, 5);
+        }
+      } else if (pz.kind === 'soul_brazier') {
+        // Dark iron brazier stand & bowl resting flush at pz.y + 20
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(cx - 6, pz.y + 17, 12, 3);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(cx - 2, pz.y + 12, 4, 8);
+        ctx.fillRect(cx - 5, pz.y + 18, 10, 2);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pz.x + 1, pz.y + 8, pz.w - 2, 5);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(pz.x, pz.y + 7, pz.w, 2);
+
+        if (pz.activated) {
+          const flicker = Math.round(Math.sin(this.globalTime * 16 + pz.x) * 1.5);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(cx - 4, pz.y + 2, 8, 6);
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(cx - 3, pz.y - 1 + flicker, 6, 7);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - 1, pz.y + 1 + flicker, 2, 5);
+        } else {
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(cx - 2, pz.y + 6, 4, 1);
+        }
+      } else if (pz.kind === 'pressure_plate' || pz.kind === 'timed_plate') {
+        const pressed = pz.activated;
+        // Anchored stone housing flush on platform
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x - 1, pz.y + 5, pz.w + 2, 3);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pz.x, pz.y + 6, pz.w, 2);
+        // Moving runic switch top
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pz.x + 1, pz.y + (pressed ? 4 : 2), pz.w - 2, pressed ? 3 : 5);
+        ctx.fillStyle = pressed ? '#7dd3fc' : '#f59e0b';
+        ctx.fillRect(pz.x + 3, pz.y + (pressed ? 3 : 1), pz.w - 6, 2);
+        ctx.fillStyle = pressed ? '#e0f2fe' : '#fde68a';
+        ctx.fillRect(cx - 3, pz.y + (pressed ? 3 : 1), 6, 1);
+
+        if (pz.kind === 'timed_plate' && pz.activated && !this.storyPuzzlesCompleted) {
+          const ratio = clamp(pz.timer / (pz.duration ?? 10), 0, 1);
+          const barW = pz.w + 4;
+          const barX = cx - Math.floor(barW / 2);
+          ctx.fillStyle = '#090d18';
+          ctx.fillRect(barX, pz.y - 6, barW, 3);
+          ctx.fillStyle = ratio > 0.3 ? '#7dd3fc' : '#fb923c';
+          ctx.fillRect(barX, pz.y - 6, Math.max(1, Math.round(barW * ratio)), 3);
+        }
+      } else if (pz.kind === 'spore_pod' || pz.kind === 'spore_chain') {
+        const isChain = pz.kind === 'spore_chain';
+        // Fungal stalk base resting flush on platform
+        ctx.fillStyle = '#2e1065';
+        ctx.fillRect(cx - 5, pz.y + pz.h - 4, 10, 4);
+        ctx.fillStyle = '#4c1d95';
+        ctx.fillRect(cx - 2, pz.y + pz.h - 9, 4, 7);
+
+        if (!pz.activated) {
+          const bob = Math.round(pulse * 0.8);
+          ctx.fillStyle = isChain ? '#7c2d12' : '#581c87';
+          ctx.fillRect(cx - 6, pz.y + 1 + bob, 12, 10);
+          ctx.fillStyle = isChain ? '#fb923c' : '#f97316';
+          ctx.fillRect(cx - 4, pz.y + 2 + bob, 8, 8);
+          ctx.fillStyle = isChain ? '#fef08a' : '#fed7aa';
+          ctx.fillRect(cx - 2, pz.y + 4 + bob, 3, 3);
+          ctx.fillStyle = '#d8b4fe';
+          ctx.fillRect(cx + 2, pz.y + 5 + bob, 2, 2);
+        } else {
+          // Burst fungal husk
+          ctx.fillStyle = '#6b21a8';
+          ctx.fillRect(cx - 5, pz.y + pz.h - 7, 3, 3);
+          ctx.fillRect(cx + 2, pz.y + pz.h - 7, 3, 3);
+          ctx.fillStyle = '#a855f7';
+          ctx.fillRect(cx - 2, pz.y + pz.h - 6, 4, 2);
+          if (isChain && !this.storyPuzzlesCompleted) {
+            const ratio = clamp(pz.timer / (pz.duration ?? 9), 0, 1);
+            const barW = 18;
+            const barX = cx - 9;
+            ctx.fillStyle = '#090d18';
+            ctx.fillRect(barX, pz.y - 5, barW, 3);
+            ctx.fillStyle = ratio > 0.3 ? '#d8b4fe' : '#fb923c';
+            ctx.fillRect(barX, pz.y - 5, Math.max(1, Math.round(barW * ratio)), 3);
+          }
+        }
+      } else if (pz.kind === 'mycelium_pad') {
+        const squished = pz.flashTimer > 0.1;
+        // Anchored fungal cushion flush on platform
+        ctx.fillStyle = '#1e1b4b';
+        ctx.fillRect(pz.x, pz.y + 5, pz.w, 3);
+        ctx.fillStyle = pz.activated ? '#a855f7' : '#7e22ce';
+        ctx.fillRect(pz.x + 1, pz.y + (squished ? 3 : 1), pz.w - 2, squished ? 3 : 5);
+        ctx.fillStyle = pz.activated ? '#f3e8ff' : '#fb923c';
+        ctx.fillRect(pz.x + 4, pz.y + (squished ? 3 : 0), pz.w - 8, 2);
+        // Glowing bounce pips
+        ctx.fillStyle = '#fde68a';
+        ctx.fillRect(cx - 5, pz.y + (squished ? 4 : 2), 2, 1);
+        ctx.fillRect(cx + 3, pz.y + (squished ? 4 : 2), 2, 1);
+      } else if (pz.kind === 'infection_heart') {
+        const needed = pz.requiredHits ?? 2;
+        ctx.fillStyle = '#3b0764';
+        ctx.fillRect(pz.x + 2, pz.y + pz.h - 4, pz.w - 4, 4);
+        if (!pz.activated) {
+          const throb = Math.round(Math.sin(this.globalTime * 8 + pz.x) * 0.8);
+          ctx.fillStyle = '#7c2d12';
+          ctx.fillRect(cx - 6, pz.y + 2 + throb, 12, 13);
+          ctx.fillStyle = pz.flashTimer > 0 ? '#ffffff' : '#ea580c';
+          ctx.fillRect(cx - 5, pz.y + 3 + throb, 10, 10);
+          ctx.fillStyle = '#fb923c';
+          ctx.fillRect(cx - 3, pz.y + 5 + throb, 6, 6);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(cx - 1, pz.y + 6 + throb, 2, 3);
+          // Hit pips above
+          for (let h = 0; h < needed; h++) {
+            const pipX = cx - Math.floor((needed * 5) / 2) + h * 5;
+            ctx.fillStyle = h < needed - pz.hits ? '#fb923c' : '#334155';
+            ctx.fillRect(pipX, pz.y - 5, 3, 3);
+          }
+        } else {
+          ctx.fillStyle = '#581c87';
+          ctx.fillRect(cx - 4, pz.y + pz.h - 7, 8, 3);
+          ctx.fillStyle = '#7dd3fc';
+          ctx.fillRect(cx - 2, pz.y + pz.h - 6, 4, 2);
+        }
+      } else if (pz.kind === 'blade_gong') {
+        // Martial timber/iron gong frame
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x, pz.y + pz.h - 3, pz.w, 3);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pz.x + 1, pz.y + 2, 2, pz.h - 3);
+        ctx.fillRect(pz.x + pz.w - 3, pz.y + 2, 2, pz.h - 3);
+        ctx.fillRect(pz.x, pz.y, pz.w, 3);
+        const swing = pz.flashTimer > 0 ? Math.round(Math.sin(this.globalTime * 40) * 1.5) : 0;
+        ctx.fillStyle = pz.activated ? '#38bdf8' : '#b45309';
+        ctx.fillRect(cx - 5 + swing, pz.y + 5, 10, 10);
+        ctx.fillStyle = pz.activated ? '#bae6fd' : '#fbbf24';
+        ctx.fillRect(cx - 4 + swing, pz.y + 6, 8, 8);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(cx - 1 + swing, pz.y + 9, 2, 2);
+      } else if (pz.kind === 'guard_totem') {
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x + 1, pz.y + pz.h - 4, pz.w - 2, 4);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(cx - 4, pz.y + 3, 8, pz.h - 5);
+        if (!pz.activated) {
+          const shieldDir = Math.floor(this.globalTime / 2.2) % 2 === 0 ? 1 : -1;
+          // Vulnerable glowing core on open side
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(cx - shieldDir * 3 - 1, pz.y + 6, 3, 6);
+          // Heavy iron shield slab on shielded side
+          const shX = shieldDir > 0 ? cx + 3 : cx - 6;
+          ctx.fillStyle = pz.flashTimer > 0 ? '#ffffff' : '#cbd5e1';
+          ctx.fillRect(shX, pz.y + 2, 3, pz.h - 5);
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(shX + 1, pz.y + 7, 1, 4);
+        } else {
+          ctx.fillStyle = '#7dd3fc';
+          ctx.fillRect(cx - 2, pz.y + 7, 4, 4);
+        }
+      } else if (pz.kind === 'pogo_bell') {
+        // Suspended sanctuary bell above short pedestal
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pz.x + 2, pz.y + pz.h - 3, pz.w - 4, 3);
+        const bob = Math.round(pulse * 1.1);
+        ctx.fillStyle = pz.activated ? '#38bdf8' : '#d97706';
+        ctx.fillRect(cx - 5, pz.y + 3 + bob, 10, 9);
+        ctx.fillStyle = pz.activated ? '#e0f2fe' : '#fde047';
+        ctx.fillRect(cx - 6, pz.y + 10 + bob, 12, 3);
+        // Up/down pogo arrow indicator when unactivated
+        if (!pz.activated) {
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(cx - 1, pz.y - 4, 2, 3);
+          ctx.fillRect(cx - 2, pz.y - 2, 4, 1);
+        }
+      } else if (pz.kind === 'master_crest') {
+        const needed = pz.requiredHits ?? 3;
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x + 1, pz.y + pz.h - 4, pz.w - 2, 4);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(cx - 5, pz.y + 3, 10, pz.h - 6);
+        if (!pz.activated) {
+          ctx.fillStyle = pz.flashTimer > 0 ? '#ffffff' : '#38bdf8';
+          ctx.fillRect(cx - 3, pz.y + 5, 6, 8);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(cx - 1, pz.y + 6, 2, 6);
+          for (let h = 0; h < needed; h++) {
+            const pipX = cx - Math.floor((needed * 5) / 2) + h * 5;
+            ctx.fillStyle = h < needed - pz.hits ? '#38bdf8' : '#334155';
+            ctx.fillRect(pipX, pz.y - 5, 3, 3);
+          }
+        } else {
+          ctx.fillStyle = '#e0f2fe';
+          ctx.fillRect(cx - 3, pz.y + 6, 6, 6);
+        }
+      } else if (pz.kind === 'sun_prism') {
+        const needed = pz.requiredHits ?? 2;
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pz.x + 1, pz.y + pz.h - 4, pz.w - 2, 4);
+        const bob = Math.round(pulse * 0.9);
+        ctx.fillStyle = pz.activated ? '#fef08a' : pz.flashTimer > 0 ? '#ffffff' : '#eab308';
+        ctx.fillRect(cx - 4, pz.y + 3 + bob, 8, 10);
+        ctx.fillStyle = pz.activated ? '#ffffff' : '#fef9c3';
+        ctx.fillRect(cx - 2, pz.y + 1 + bob, 4, 14);
+        if (!pz.activated) {
+          for (let h = 0; h < needed; h++) {
+            const pipX = cx - Math.floor((needed * 5) / 2) + h * 5;
+            ctx.fillStyle = h < needed - pz.hits ? '#fde047' : '#334155';
+            ctx.fillRect(pipX, pz.y - 5, 3, 3);
+          }
+        }
+      } else if (pz.kind === 'sun_altar') {
+        ctx.fillStyle = '#090d18';
+        ctx.fillRect(pz.x - 1, pz.y + 5, pz.w + 2, 3);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pz.x, pz.y + 3, pz.w, 4);
+        ctx.fillStyle = pz.activated ? '#fde047' : '#ca8a04';
+        ctx.fillRect(pz.x + 2, pz.y + 1, pz.w - 4, 3);
+        const pct = pz.activated ? 1 : pz.charge;
+        if (pct > 0 && !pz.activated) {
+          const barW = pz.w;
+          const barX = cx - Math.floor(barW / 2);
+          ctx.fillStyle = '#090d18';
+          ctx.fillRect(barX, pz.y - 6, barW, 3);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(barX, pz.y - 6, Math.max(1, Math.round(barW * pct)), 3);
+        }
+        if (pz.activated) {
+          ctx.fillStyle = '#fef9c3';
+          ctx.fillRect(cx - 4, pz.y - 2, 8, 3);
+        }
+      } else if (pz.kind === 'eclipse_seal') {
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pz.x + 1, pz.y + pz.h - 4, pz.w - 2, 4);
+        const cycle = (this.globalTime + pz.x * 0.01) % 3.6;
+        const isDawn = cycle < 2.5;
+        const bob = Math.round(pulse * 0.9);
+        if (pz.activated) {
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(cx - 5, pz.y + 3 + bob, 10, 10);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - 3, pz.y + 5 + bob, 6, 6);
+        } else if (isDawn) {
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(cx - 5, pz.y + 3 + bob, 10, 10);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(cx - 3, pz.y + 5 + bob, 6, 6);
+        } else {
+          // Dark eclipse corona
+          ctx.fillStyle = '#6366f1';
+          ctx.fillRect(cx - 5, pz.y + 3 + bob, 10, 10);
+          ctx.fillStyle = '#090d18';
+          ctx.fillRect(cx - 3, pz.y + 5 + bob, 6, 6);
+        }
+      }
+    }
   }
 }

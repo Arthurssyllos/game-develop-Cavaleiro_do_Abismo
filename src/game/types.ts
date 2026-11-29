@@ -2,9 +2,17 @@ export const GAME_WIDTH = 480;
 export const GAME_HEIGHT = 270;
 export const TILE_SIZE = 16;
 
-export type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'VICTORY' | 'GAME_OVER';
+export type GamePhase =
+  | 'TITLE_MENU'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'CAMPFIRE'
+  | 'VICTORY'
+  | 'GAME_OVER';
 
-export type GameMode = 'classic' | 'abyss' | 'boss_rush' | 'endless';
+export type GameMode = 'classic' | 'abyss' | 'boss_rush' | 'endless' | 'story';
+
+export type ChapterThemeId = 'abyss' | 'fungal' | 'sanctuary' | 'surface';
 
 export type CharmId = 'longnail' | 'soul_catcher' | 'dashmaster' | 'fragile_heart';
 
@@ -22,6 +30,7 @@ export interface GameSettings {
   scanlines: boolean;
   beginnerTips: boolean;
   gamepadEnabled: boolean;
+  hapticsEnabled: boolean;
   touchControlsMode: TouchControlsMode;
 }
 
@@ -83,7 +92,15 @@ export interface PlayerState {
   afterimages: Array<{ x: number; y: number; facing: 1 | -1; alpha: number }>;
 }
 
-export type EnemyKind = 'crawlid' | 'vengefly' | 'aspid' | 'husk' | 'boss';
+export type EnemyKind =
+  | 'crawlid'
+  | 'vengefly'
+  | 'aspid'
+  | 'husk'
+  | 'boss'
+  | 'broken_vessel'
+  | 'nailmaster'
+  | 'hollow_vessel';
 
 export type BossState =
   | 'idle'
@@ -113,10 +130,13 @@ export interface Enemy {
   aiTimer: number;
   aiPhase: number;
   bossState?: BossState;
+  bossVariant?: 'primary' | 'secondary';
   staggerDamage?: number;
   windupTimer?: number;
   wasOnGround?: boolean;
   spawnTimer?: number;
+  knockbackTimer?: number;
+  spikeCooldown?: number;
 }
 
 export interface Projectile {
@@ -182,6 +202,8 @@ export interface HudSnapshot {
   comboCount: number;
   comboMultiplier: number;
   comboTimeRemaining: number;
+  comboBrokenSeq: number;
+  comboBrokenMultiplier: number;
   boss: {
     name: string;
     hp: number;
@@ -191,6 +213,42 @@ export interface HudSnapshot {
   bannerText: string | null;
   bannerId: number;
   contextualTip: ContextualTip | null;
+  storyInfo: {
+    chapterNumber: number;
+    totalChapters: number;
+    chapterTitle: string;
+    theme: ChapterThemeId;
+    stageNumber: number;
+    totalStages: number;
+    title: string;
+    objectiveHint: string;
+    puzzleSolved: number;
+    puzzleTotal: number;
+    puzzleComplete: boolean;
+    enemiesRemaining: number;
+    portalOpen: boolean;
+    nearCampfire: boolean;
+    campfireAvailable: boolean;
+    hasPortalKey: boolean;
+    isBossStage: boolean;
+    checkpointActive: boolean;
+  } | null;
+  campfireInfo: {
+    clearedChapter: number;
+    clearedChapterTitle: string;
+    nextChapter: number;
+    nextChapterTitle: string;
+    nextTheme: ChapterThemeId;
+  } | null;
+}
+
+export interface StoryCheckpoint {
+  chapterIndex: number;
+  charm: CharmId;
+  score: number;
+  kills: number;
+  elapsedSeconds: number;
+  hasPortalKey: boolean;
 }
 
 export interface InputState {

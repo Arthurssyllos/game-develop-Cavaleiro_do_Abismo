@@ -170,7 +170,12 @@ export function applyAchievementEvent(
     if (event.bySpirit) {
       nextStats.totalSpiritKills += 1;
     }
-    if (event.kind === 'boss') {
+    if (
+      event.kind === 'boss' ||
+      event.kind === 'broken_vessel' ||
+      event.kind === 'nailmaster' ||
+      event.kind === 'hollow_vessel'
+    ) {
       nextStats.bossKills += 1;
       if (!event.tookDamageVsBoss) {
         nextStats.bossNoHitKills += 1;
