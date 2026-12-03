@@ -411,7 +411,7 @@ export function GalleryView({ bestiary, onBack, onStartGame, navRef }: GalleryVi
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+          className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
         >
           <ChevronLeft className="w-4 h-4" />
           <span>Voltar</span>
@@ -449,20 +449,36 @@ export function GalleryView({ bestiary, onBack, onStartGame, navRef }: GalleryVi
                   sound.playMenuMove();
                   setSelectedKind(entry.kind);
                 }}
-                className={`w-full text-left p-2.5 rounded-lg border flex items-center gap-3 transition-colors cursor-pointer ${
+                className={`bestiary-card group w-full text-left p-2.5 rounded-lg border flex items-center gap-3 cursor-pointer ${
                   active
                     ? 'bg-slate-800/75 border-sky-300/75 text-white shadow-[0_0_16px_rgba(125,211,252,0.14)]'
                     : unlocked
-                      ? 'bg-[#080d18]/90 border-slate-800 text-slate-200 hover:border-slate-600'
-                      : 'bg-[#080d18]/65 border-slate-800/80 text-slate-400 hover:border-slate-700'
+                      ? 'bg-[#080d18]/90 border-slate-800 text-slate-200 hover:border-sky-300/55 hover:bg-[#0d1527]'
+                      : 'bg-[#080d18]/65 border-slate-800/80 text-slate-400 hover:border-slate-600'
                 }`}
               >
-                <div className="w-16 h-14 rounded-md bg-[#050811] border border-slate-800 flex items-center justify-center shrink-0">
-                  <GalleryThumbCanvas
-                    spriteKey={entry.spriteKey}
-                    kind={entry.kind}
-                    unlocked={unlocked}
+                <div className="bestiary-creature-frame w-16 h-14 rounded-md bg-[#050811] border border-slate-800 flex items-center justify-center shrink-0">
+                  <div
+                    aria-hidden="true"
+                    className={`bestiary-creature-glow pointer-events-none absolute inset-0 ${
+                      unlocked
+                        ? 'bg-[radial-gradient(circle_at_center,rgba(125,211,252,0.24)_0%,rgba(56,189,248,0.06)_55%,transparent_80%)]'
+                        : 'bg-[radial-gradient(circle_at_center,rgba(148,163,184,0.16)_0%,transparent_75%)]'
+                    }`}
                   />
+                  <div
+                    className={`bestiary-creature-sprite relative z-10 ${
+                      unlocked
+                        ? 'bestiary-creature-sprite-unlocked'
+                        : 'bestiary-creature-sprite-locked'
+                    }`}
+                  >
+                    <GalleryThumbCanvas
+                      spriteKey={entry.spriteKey}
+                      kind={entry.kind}
+                      unlocked={unlocked}
+                    />
+                  </div>
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1.5">

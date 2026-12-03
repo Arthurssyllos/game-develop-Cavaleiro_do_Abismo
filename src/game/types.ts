@@ -1,5 +1,7 @@
 export const GAME_WIDTH = 480;
 export const GAME_HEIGHT = 270;
+export const RENDER_SCALE = 4;
+export const SCENE_PIXEL_SCALE = 2;
 export const TILE_SIZE = 16;
 
 export type GamePhase =
@@ -77,6 +79,7 @@ export interface PlayerState {
   dashCooldown: number;
   dashDir: 1 | -1;
   dashTrailTimer: number;
+  dashWallHitThisDash: boolean;
   canAirDash: boolean;
   canDoubleJump: boolean;
   doubleJumpTimer: number;
@@ -89,7 +92,19 @@ export interface PlayerState {
   castTimer: number;
   castCooldown: number;
   animTime: number;
-  afterimages: Array<{ x: number; y: number; facing: 1 | -1; alpha: number }>;
+  walkCycle: number;
+  landSquashTimer: number;
+  jumpSquashTimer: number;
+  tiltAngle: number;
+  afterimages: Array<{
+    x: number;
+    y: number;
+    facing: 1 | -1;
+    alpha: number;
+    shadowKey?: string;
+    trailKey?: string;
+    footAdjustY?: number;
+  }>;
 }
 
 export type EnemyKind =
@@ -165,6 +180,9 @@ export interface Particle {
   life: number;
   maxLife: number;
   gravity?: number;
+  kind?: 'dot' | 'spark' | 'shard' | 'flare' | 'dust' | 'glint';
+  angle?: number;
+  spin?: number;
 }
 
 export type AmbientMoteKind = 'depth_ash' | 'falling_leaf' | 'light_wisp' | 'lantern_fly';
@@ -183,6 +201,85 @@ export interface AmbientMote {
   color: string;
   anchorX?: number;
   anchorY?: number;
+}
+
+export type WeatherKind = 'snow' | 'dust' | 'spore' | 'petal';
+
+export interface WeatherParticle {
+  kind: WeatherKind;
+  band: 'far' | 'mid';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  phase: number;
+  swayAmp: number;
+  swaySpeed: number;
+  alpha: number;
+  color: string;
+  glowColor?: string;
+}
+
+export interface AtmosphericDustParticle {
+  depth: 'deep' | 'recess';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  phase: number;
+  bobSpeed: number;
+  bobAmp: number;
+  swaySpeed: number;
+  swayAmp: number;
+  alpha: number;
+  color: string;
+  haloColor: string;
+}
+
+export interface WaterPuddle {
+  x: number;
+  y: number;
+  w: number;
+  theme: ChapterThemeId;
+}
+
+export interface WaterRippleParticle {
+  kind: 'ring' | 'droplet';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  maxRadius: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  highlightColor: string;
+  puddleX: number;
+  puddleW: number;
+}
+
+export interface DashCollisionSparkParticle {
+  kind: 'flash' | 'shockring' | 'streak' | 'ember' | 'chip';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  length: number;
+  angle: number;
+  spin: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  bounce: number;
+  color: string;
+  coreColor: string;
+  wallNormalX: 1 | -1;
 }
 
 export interface HudSnapshot {

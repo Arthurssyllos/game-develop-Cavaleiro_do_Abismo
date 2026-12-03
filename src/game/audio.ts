@@ -218,11 +218,83 @@ class SoundEngine {
     });
   }
 
+  private playerDashBuffer: AudioBuffer | null = null;
+
+  private getPlayerDashBuffer(ctx: AudioContext): AudioBuffer {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.095));
+    if (!this.playerDashBuffer || this.playerDashBuffer.sampleRate !== ctx.sampleRate || this.playerDashBuffer.length !== length) {
+      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < length; i++) {
+        const env = Math.pow(1 - i / length, 1.75);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      this.playerDashBuffer = buffer;
+    }
+    return this.playerDashBuffer;
+  }
+
+  public playPlayerDash() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Short, sharp wind-slice noise burst
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getPlayerDashBuffer(ctx);
+
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.Q.setValueAtTime(2.2, now);
+    bandpass.frequency.setValueAtTime(2700, now);
+    bandpass.frequency.exponentialRampToValueAtTime(580, now + 0.09);
+
+    const highpass = ctx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.setValueAtTime(480, now);
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.28, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.092);
+
+    noise.connect(bandpass);
+    bandpass.connect(highpass);
+    highpass.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+
+    // 2. Crisp cutting tonal transient
+    const sliceOsc = ctx.createOscillator();
+    const sliceGain = ctx.createGain();
+    sliceOsc.type = 'triangle';
+    sliceOsc.frequency.setValueAtTime(840, now);
+    sliceOsc.frequency.exponentialRampToValueAtTime(210, now + 0.06);
+    sliceGain.gain.setValueAtTime(0.15, now);
+    sliceGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    sliceOsc.connect(sliceGain);
+    sliceGain.connect(ctx.destination);
+    sliceOsc.start(now);
+    sliceOsc.stop(now + 0.07);
+
+    // 3. Subtle low burst for responsive punch
+    const punchOsc = ctx.createOscillator();
+    const punchGain = ctx.createGain();
+    punchOsc.type = 'sine';
+    punchOsc.frequency.setValueAtTime(240, now);
+    punchOsc.frequency.exponentialRampToValueAtTime(90, now + 0.045);
+    punchGain.gain.setValueAtTime(0.11, now);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    punchOsc.connect(punchGain);
+    punchGain.connect(ctx.destination);
+    punchOsc.start(now);
+    punchOsc.stop(now + 0.055);
+  }
+
   public playDash() {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const bufferSize = ctx.sampleRate * 0.12;
+    const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * 0.12));
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < bufferSize; i++) {

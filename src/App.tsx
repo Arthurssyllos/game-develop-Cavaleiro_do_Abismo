@@ -57,6 +57,15 @@ import {
   saveSurvivalRecord,
 } from './game/records';
 import { ENEMY_GALLERY_POSES, GalleryNavAction, GalleryView } from './components/GalleryView';
+import {
+  HeroKnightCrest,
+  HudSoulCrestOrnament,
+  MenuAmbientMotes,
+  PixelKnightHead,
+  PrimaryMenuPlaque,
+  SecondaryMenuPlaque,
+  TitleFlourish,
+} from './components/MenuOrnaments';
 import { getSprites } from './game/sprites';
 import {
   StoryCheckpoint,
@@ -69,6 +78,7 @@ import {
   GameSettings,
   HudSnapshot,
   InputState,
+  RENDER_SCALE,
   RunConfig,
   TouchControlsMode,
 } from './game/types';
@@ -257,50 +267,32 @@ function PixelMaskIcon({
 }) {
   const isLost = damageState === 'lost';
   const isPulse = damageState === 'pulse';
-  const hornFill = isLost ? '#fca5a5' : filled ? '#f4f7fb' : '#334155';
-  const bodyFill = isLost ? '#f87171' : filled ? '#f4f7fb' : '#1e293b';
-  const chinFill = isLost ? '#fb923c' : filled ? '#cad6e6' : '#1e293b';
+  const maskColor = isLost ? '#fca5a5' : filled ? '#f8fafc' : '#1e2738';
+  const shadeColor = isLost ? '#f87171' : filled ? '#b6c5dc' : '#121826';
+  const outlineColor = isLost ? '#7f1d1d' : filled ? '#050810' : '#090d16';
+  const eyeColor = isLost ? '#450a0a' : '#04070e';
 
   return (
-    <svg
-      width="20"
-      height="24"
-      viewBox="0 0 10 12"
+    <PixelKnightHead
+      width={25}
+      height={22}
+      maskColor={maskColor}
+      shadeColor={shadeColor}
+      outlineColor={outlineColor}
+      eyeColor={eyeColor}
       className={`transition-transform duration-150 ${
         isLost
-          ? 'mask-damage-flash scale-100 opacity-95'
+          ? 'mask-damage-flash scale-105 opacity-95 drop-shadow-[0_0_8px_rgba(248,113,113,0.85)]'
           : isPulse
-            ? 'mask-damage-pulse scale-100'
+            ? 'mask-damage-pulse scale-100 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]'
             : filled
-              ? 'scale-100'
-              : 'scale-90 opacity-40'
+              ? 'scale-100 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
+              : 'scale-95 opacity-60 drop-shadow-[0_2px_3px_rgba(0,0,0,0.85)]'
       }`}
-      aria-hidden="true"
-    >
-      <rect x="2" y="0" width="2" height="3" fill={hornFill} />
-      <rect x="6" y="0" width="2" height="3" fill={hornFill} />
-      <rect x="1" y="3" width="8" height="7" fill={bodyFill} />
-      <rect x="2" y="10" width="6" height="1" fill={chinFill} />
-      <rect x="2" y="5" width="2" height="2" fill="#05070d" />
-      <rect x="6" y="5" width="2" height="2" fill="#05070d" />
-    </svg>
+    />
   );
 }
 
-function PixelCrestEmblem() {
-  return (
-    <svg width="42" height="47" viewBox="0 0 16 18" className="mx-auto drop-shadow-[0_0_16px_rgba(186,230,253,0.22)]" aria-hidden="true">
-      <rect x="3" y="0" width="2" height="4" fill="#e2e8f0" />
-      <rect x="11" y="0" width="2" height="4" fill="#e2e8f0" />
-      <rect x="4" y="4" width="8" height="2" fill="#f8fafc" />
-      <rect x="2" y="6" width="12" height="7" fill="#f8fafc" />
-      <rect x="4" y="13" width="8" height="2" fill="#cbd5e1" />
-      <rect x="4" y="8" width="2" height="3" fill="#05070d" />
-      <rect x="10" y="8" width="2" height="3" fill="#05070d" />
-      <rect x="7" y="16" width="2" height="2" fill="#7dd3fc" />
-    </svg>
-  );
-}
 
 function PixelCharmIcon({
   charm,
@@ -359,9 +351,11 @@ function PixelCharmIcon({
 function PixelAchievementIcon({
   id,
   unlocked,
+  delayMs = 0,
 }: {
   id: AchievementId;
   unlocked: boolean;
+  delayMs?: number;
 }) {
   const primary = unlocked ? '#f8fafc' : '#64748b';
   const accent = unlocked
@@ -371,7 +365,15 @@ function PixelAchievementIcon({
     : '#475569';
 
   return (
-    <svg width="28" height="28" viewBox="0 0 12 12" className="shrink-0" aria-hidden="true">
+    <svg
+      width="32"
+      height="32"
+      viewBox="0 0 12 12"
+      shapeRendering="crispEdges"
+      style={{ animationDelay: `${delayMs}ms` }}
+      className={`shrink-0 ${unlocked ? 'charm-breathe-active' : 'charm-breathe'}`}
+      aria-hidden="true"
+    >
       <rect x="2" y="1" width="8" height="10" fill="#0b1220" />
       <rect x="1" y="2" width="10" height="8" fill="#0b1220" />
       {id === 'first_slay' && (
@@ -494,12 +496,24 @@ function PixelCreaturePreview({
   }, [kind, spriteKey, unlocked]);
 
   return (
-    <div className="w-15 h-14 rounded-md bg-[#050811] border border-slate-800/90 flex items-center justify-center shrink-0">
+    <div className="bestiary-creature-frame w-15 h-14 rounded-md bg-[#050811] border border-slate-800/90 flex items-center justify-center shrink-0">
+      <div
+        aria-hidden="true"
+        className={`bestiary-creature-glow pointer-events-none absolute inset-0 ${
+          unlocked
+            ? 'bg-[radial-gradient(circle_at_center,rgba(125,211,252,0.24)_0%,rgba(56,189,248,0.06)_55%,transparent_80%)]'
+            : 'bg-[radial-gradient(circle_at_center,rgba(148,163,184,0.16)_0%,transparent_75%)]'
+        }`}
+      />
       <canvas
         ref={previewRef}
         width={56}
         height={52}
-        className={`pixel-canvas block ${unlocked ? 'opacity-100' : 'brightness-0 opacity-30'}`}
+        className={`pixel-canvas bestiary-creature-sprite relative z-10 block ${
+          unlocked
+            ? 'bestiary-creature-sprite-unlocked opacity-100'
+            : 'bestiary-creature-sprite-locked brightness-0 opacity-30'
+        }`}
         aria-hidden="true"
       />
     </div>
@@ -1886,6 +1900,7 @@ export default function App() {
 
   const soulPercent = Math.min(100, Math.round((hud.soul / hud.maxSoul) * 100));
   const soulReady = hud.soul >= 33;
+  const soulFull = hud.soul >= hud.maxSoul;
   const isTitle = phase === 'TITLE_MENU';
   const showTouchControls =
     settings.touchControlsMode === 'on' ||
@@ -1922,14 +1937,14 @@ export default function App() {
           >
             <canvas
               ref={canvasRef}
-              width={GAME_WIDTH}
-              height={GAME_HEIGHT}
+              width={GAME_WIDTH * RENDER_SCALE}
+              height={GAME_HEIGHT * RENDER_SCALE}
               onMouseDown={(e) => {
                 if (phase === 'PLAYING' && e.button === 0) {
                   edgePressRef.current.attack = true;
                 }
               }}
-              className={`w-full h-full block pixel-canvas ${
+              className={`pixel-canvas w-full h-full block ${
                 isTitle ? 'object-cover' : 'cursor-crosshair'
               }`}
             />
@@ -1946,17 +1961,21 @@ export default function App() {
               />
             )}
 
-            {/* In-Arena Top-Left Hollow Knight HUD */}
+            {/* In-Arena Top-Left Hollow Knight–Inspired Soul Vessel & Mask Bar HUD */}
             {!isTitle && (
-              <div className="pointer-events-none absolute top-3 left-3 z-20 flex items-start gap-2">
-                <div
-                  className={`flex items-center gap-3 bg-[#05070d]/75 backdrop-blur-[2px] px-3 py-2 rounded-md border transition-all duration-200 ${
-                    damagePulse
-                      ? 'border-red-400/80 shadow-[0_0_16px_rgba(248,113,113,0.38)]'
-                      : 'border-slate-800/70'
-                  }`}
-                >
-                  <div className="relative shrink-0">
+              <div className="pointer-events-none absolute top-3.5 left-4 z-20 flex items-start gap-2.5">
+                <div className="relative flex items-start">
+                  {/* Sculpted Silver-Bone Horned Crest & Filigree Arm sweeping behind the first masks */}
+                  <HudSoulCrestOrnament soulReady={soulReady} damaged={Boolean(damagePulse)} />
+
+                  {/* Circular Soul Vessel Orb */}
+                  <div className="relative z-10 shrink-0 mt-0.5">
+                    {soulFull && !damagePulse && (
+                      <span
+                        aria-hidden="true"
+                        className="soul-full-halo pointer-events-none -inset-1.5 rounded-full bg-sky-200/35 blur-[5px] absolute"
+                      />
+                    )}
                     {soulSurgeKey > 0 && (
                       <span
                         key={soulSurgeKey}
@@ -1965,25 +1984,39 @@ export default function App() {
                       />
                     )}
                     <div
-                      className={`relative w-9 h-9 rounded-full border-2 bg-[#090d18] overflow-hidden transition-colors duration-200 ${
-                        soulReady
-                          ? 'border-sky-100 shadow-[0_0_12px_rgba(186,230,253,0.45)]'
-                          : 'border-slate-300/80'
+                      title={`Alma: ${hud.soul}/${hud.maxSoul}`}
+                      className={`relative w-[54px] h-[54px] rounded-full border-[2.5px] bg-[#060a13] overflow-hidden flex items-center justify-center transition-all duration-200 shadow-[0_6px_18px_rgba(0,0,0,0.9)] ${
+                        damagePulse
+                          ? 'border-red-400/90 shadow-[0_0_16px_rgba(248,113,113,0.48)]'
+                          : soulFull
+                            ? 'soul-full-pulse border-white shadow-[0_0_22px_rgba(224,242,254,0.75)]'
+                            : soulReady
+                              ? 'border-slate-100 shadow-[0_0_18px_rgba(224,242,254,0.5)]'
+                              : 'border-slate-400/85'
                       }`}
                     >
                       <div
                         className={`absolute bottom-0 left-0 right-0 transition-[height] duration-300 ease-out ${
-                          soulReady ? 'bg-sky-100 shadow-[0_0_10px_#bae6fd]' : 'bg-sky-300/65'
+                          soulFull
+                            ? 'bg-gradient-to-t from-sky-200 via-sky-50 to-white shadow-[0_0_16px_#f0f9ff]'
+                            : soulReady
+                              ? 'bg-gradient-to-t from-sky-200/90 via-sky-100/95 to-white shadow-[0_0_12px_#e0f2fe]'
+                              : 'bg-gradient-to-t from-sky-400/65 to-sky-200/60'
                         }`}
                         style={{ height: `${soulPercent}%` }}
                       >
                         {hud.soul > 0 && hud.soul < hud.maxSoul && (
                           <div
                             aria-hidden="true"
-                            className="soul-liquid-crest absolute -top-1 left-0 w-[200%] h-1.5 rounded-full bg-white/75 blur-[0.5px]"
+                            className="soul-liquid-crest absolute -top-1 left-0 w-[200%] h-1.5 rounded-full bg-white/80 blur-[0.5px]"
                           />
                         )}
                       </div>
+                      {/* Subtle glass specular arc */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-full bg-gradient-to-br from-white/20 via-transparent to-black/35"
+                      />
                       {soulSurgeKey > 0 && (
                         <span
                           key={`flash-${soulSurgeKey}`}
@@ -1991,46 +2024,36 @@ export default function App() {
                           className="soul-surge-ring pointer-events-none absolute inset-0 rounded-full bg-white/35"
                         />
                       )}
-                      <span className="relative z-10 w-full h-full flex items-center justify-center text-[10px] font-mono-num font-bold text-slate-900 mix-blend-difference">
-                        {hud.soul}
-                      </span>
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1">
-                      {Array.from({ length: hud.maxHp }).map((_, idx) => {
-                        const isNewlyHealed = healPulseKey > 0 && idx === hud.hp - 1 && !damagePulse;
-                        const isJustLost =
-                          damagePulse !== null && idx >= hud.hp && idx < damagePulse.fromHp;
-                        const isDamagedPulse =
-                          damagePulse !== null && idx < hud.hp;
-                        const damageState = isJustLost ? 'lost' : isDamagedPulse ? 'pulse' : null;
-                        const maskKey = isJustLost || isDamagedPulse
-                          ? `dmg-${idx}-${damagePulse.key}`
-                          : isNewlyHealed
-                            ? `heal-${idx}-${healPulseKey}`
-                            : idx;
+                  {/* Floating Carved Masks Row overlapping the Filigree Arm */}
+                  <div
+                    aria-label={`Vida ${hud.hp} de ${hud.maxHp}, Alma ${soulPercent}%`}
+                    className="relative z-10 flex items-center gap-1.5 pt-2 pl-2.5"
+                  >
+                    {Array.from({ length: hud.maxHp }).map((_, idx) => {
+                      const isNewlyHealed = healPulseKey > 0 && idx === hud.hp - 1 && !damagePulse;
+                      const isJustLost =
+                        damagePulse !== null && idx >= hud.hp && idx < damagePulse.fromHp;
+                      const isDamagedPulse =
+                        damagePulse !== null && idx < hud.hp;
+                      const damageState = isJustLost ? 'lost' : isDamagedPulse ? 'pulse' : null;
+                      const maskKey = isJustLost || isDamagedPulse
+                        ? `dmg-${idx}-${damagePulse.key}`
+                        : isNewlyHealed
+                          ? `heal-${idx}-${healPulseKey}`
+                          : idx;
 
-                        return (
-                          <div
-                            key={maskKey}
-                            className={isNewlyHealed ? 'mask-heal-pop' : undefined}
-                          >
-                            <PixelMaskIcon filled={idx < hud.hp} damageState={damageState} />
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="flex items-center gap-2 text-[10px] font-mono-num text-slate-300">
-                      <span className={damagePulse ? 'text-red-300 transition-colors' : undefined}>
-                        Vida {hud.hp}/{hud.maxHp}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className={soulReady ? 'text-sky-200' : 'text-slate-400'}>
-                        {soulReady ? 'Alma Pronta' : 'Alma Baixa'}
-                      </span>
-                    </div>
+                      return (
+                        <div
+                          key={maskKey}
+                          className={isNewlyHealed ? 'mask-heal-pop' : undefined}
+                        >
+                          <PixelMaskIcon filled={idx < hud.hp} damageState={damageState} />
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -2040,7 +2063,7 @@ export default function App() {
                     onClick={togglePause}
                     aria-label="Pausar jogo"
                     title="Pausar (Esc / P)"
-                    className="pointer-events-auto w-8 h-8 rounded-md bg-[#05070d]/70 border border-slate-800/75 text-slate-300 hover:bg-slate-800/90 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    className="pointer-events-auto mt-1.5 w-7 h-7 rounded-md bg-[#0a101d]/68 backdrop-blur-sm border border-[#4d6080]/65 text-slate-200 hover:bg-slate-800/90 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-[0_4px_12px_rgba(0,0,0,0.65)]"
                   >
                     <Pause className="w-3.5 h-3.5" />
                   </button>
@@ -2048,7 +2071,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Animated Wave Transition Banner (centered in clear top lane on desktop, below corner HUDs on compact viewports) */}
+            {/* Animated Wave Transition Banner matching frosted gothic pin-line plaque */}
             {phase === 'PLAYING' && hud.bannerText && (() => {
               const isBossBanner =
                 hud.bannerText.includes('Guardião') ||
@@ -2058,21 +2081,22 @@ export default function App() {
               return (
                 <div
                   key={hud.bannerId}
-                  className={`wave-banner-enter pointer-events-none absolute top-28 sm:top-32 lg:top-3 left-1/2 -translate-x-1/2 z-10 w-fit max-w-[min(86%,380px)] lg:max-w-[min(400px,calc(100%-600px))] text-center px-4 py-1.5 bg-[#05070d]/88 backdrop-blur-[2px] rounded-md shadow-[0_10px_28px_rgba(0,0,0,0.85)] border ${
-                    isBossBanner ? 'border-orange-400/65' : 'border-sky-300/40'
+                  className={`wave-banner-enter pointer-events-none absolute top-28 sm:top-32 lg:top-3.5 left-1/2 -translate-x-1/2 z-10 w-fit max-w-[min(86%,420px)] lg:max-w-[min(430px,calc(100%-600px))] text-center px-6 py-2 bg-[#0b1220]/78 backdrop-blur-md rounded-md shadow-[0_12px_32px_rgba(0,0,0,0.72)] border ${
+                    isBossBanner ? 'border-orange-400/65' : 'border-[#4a5d7c]/75'
                   }`}
                 >
-                  <div className="flex items-center justify-center gap-2">
+                  <div className="flex items-center justify-center gap-3">
                     <span
                       aria-hidden="true"
-                      className={`hidden sm:block h-px w-4 shrink-0 ${
-                        isBossBanner
-                          ? 'bg-gradient-to-r from-transparent to-orange-400/80'
-                          : 'bg-gradient-to-r from-transparent to-sky-300/70'
+                      className={`hidden sm:flex items-center gap-1 shrink-0 ${
+                        isBossBanner ? 'text-orange-300/80' : 'text-slate-300/65'
                       }`}
-                    />
+                    >
+                      <span className="h-px w-8 bg-gradient-to-r from-transparent to-current" />
+                      <span className="w-1 h-1 rotate-45 bg-current" />
+                    </span>
                     <p
-                      className={`font-display text-xs sm:text-sm font-semibold tracking-wide leading-snug ${
+                      className={`font-display text-xs sm:text-sm font-semibold tracking-[0.12em] uppercase leading-snug ${
                         isBossBanner ? 'text-amber-200' : 'text-slate-100'
                       }`}
                     >
@@ -2080,12 +2104,13 @@ export default function App() {
                     </p>
                     <span
                       aria-hidden="true"
-                      className={`hidden sm:block h-px w-4 shrink-0 ${
-                        isBossBanner
-                          ? 'bg-gradient-to-l from-transparent to-orange-400/80'
-                          : 'bg-gradient-to-l from-transparent to-sky-300/70'
+                      className={`hidden sm:flex items-center gap-1 shrink-0 ${
+                        isBossBanner ? 'text-orange-300/80' : 'text-slate-300/65'
                       }`}
-                    />
+                    >
+                      <span className="w-1 h-1 rotate-45 bg-current" />
+                      <span className="h-px w-8 bg-gradient-to-l from-transparent to-current" />
+                    </span>
                   </div>
                 </div>
               );
@@ -2121,7 +2146,7 @@ export default function App() {
                   className="pointer-events-none absolute top-3 right-3 z-20 flex flex-col items-end gap-2 max-w-[260px]"
                 >
                   {phase === 'PLAYING' && hud.mode === 'story' && hud.storyInfo && (
-                    <div className="w-full bg-[#05070d]/82 backdrop-blur-[2px] px-3 py-2 rounded-md border border-slate-700/75 text-left">
+                    <div className="w-full bg-gradient-to-b from-[#131d2e]/85 to-[#0a101d]/85 backdrop-blur-md px-3.5 py-2 rounded-lg border border-[#4e6485]/70 shadow-[0_8px_24px_rgba(0,0,0,0.65)] text-left">
                       <div className="text-[10px] font-display font-semibold tracking-wide text-amber-200/95 truncate">
                         Cap. {hud.storyInfo.chapterNumber}/{hud.storyInfo.totalChapters} · {hud.storyInfo.chapterTitle}
                       </div>
@@ -2183,18 +2208,18 @@ export default function App() {
                   {phase === 'PLAYING' && hud.comboCount > 0 && (
                     <div
                       aria-live="polite"
-                      className={`min-w-[156px] bg-[#05070d]/82 backdrop-blur-[2px] px-3 py-1.5 rounded-md border transition-colors duration-150 ${
+                      className={`min-w-[172px] bg-gradient-to-b from-[#111c2d]/85 to-[#09111d]/85 backdrop-blur-md px-3.5 py-2 rounded-lg border transition-colors duration-150 shadow-[0_8px_22px_rgba(0,0,0,0.6)] ${
                         hud.comboMultiplier >= 3
-                          ? 'border-orange-400/80 shadow-[0_0_16px_rgba(251,146,60,0.28)]'
+                          ? 'border-orange-400/85 shadow-[0_0_16px_rgba(251,146,60,0.28)]'
                           : hud.comboMultiplier >= 2.5
-                            ? 'border-amber-400/70'
+                            ? 'border-amber-400/75'
                             : hud.comboMultiplier >= 1.5
-                              ? 'border-sky-400/60'
-                              : 'border-slate-700/75'
+                              ? 'border-sky-400/75 shadow-[0_0_12px_rgba(56,189,248,0.2)]'
+                              : 'border-sky-400/55'
                       }`}
                     >
                       <div className="flex items-baseline justify-between gap-3">
-                        <span className="font-display text-xs font-bold tracking-wide text-white">
+                        <span className="font-display text-xs font-bold tracking-wide text-slate-100">
                           Combo {hud.comboCount}x
                         </span>
                         <span
@@ -2205,22 +2230,22 @@ export default function App() {
                                 ? 'text-amber-300'
                                 : hud.comboMultiplier >= 1.5
                                   ? 'text-sky-300'
-                                  : 'text-slate-300'
+                                  : 'text-sky-200'
                           }`}
                         >
                           {hud.comboMultiplier > 1 ? `×${hud.comboMultiplier} Pontos` : '×1 Pontos'}
                         </span>
                       </div>
-                      <div className="mt-1 w-full h-1 bg-slate-900/90 rounded-xs overflow-hidden">
+                      <div className="mt-1.5 w-full h-1.5 bg-[#070b14]/90 border border-slate-700/60 rounded-full overflow-hidden">
                         <div
-                          className={`h-full transition-[width] duration-75 ${
+                          className={`h-full rounded-full transition-[width] duration-75 ${
                             hud.comboMultiplier >= 3
                               ? 'bg-orange-400'
                               : hud.comboMultiplier >= 2.5
                                 ? 'bg-amber-300'
                                 : hud.comboMultiplier >= 1.5
-                                  ? 'bg-sky-300'
-                                  : 'bg-slate-400'
+                                  ? 'bg-sky-300 shadow-[0_0_6px_#7dd3fc]'
+                                  : 'bg-sky-300/80'
                           }`}
                           style={{ width: `${Math.round(hud.comboTimeRemaining * 100)}%` }}
                         />
@@ -2307,9 +2332,22 @@ export default function App() {
             )}
 
             {/* PAUSED OVERLAY */}
-            {phase === 'PAUSED' && (
-              <div className="absolute inset-0 bg-[#05070d]/82 backdrop-blur-[2px] flex items-center justify-center p-4">
-                <div className="w-full max-w-sm max-h-full overflow-y-auto bg-[#080d18]/95 border border-slate-700/80 rounded-lg p-6 text-center shadow-2xl">
+            {(phase === 'PLAYING' || phase === 'PAUSED') && (
+              <div
+                aria-hidden={phase !== 'PAUSED'}
+                className={`pause-backdrop absolute inset-0 z-30 flex items-center justify-center p-4 ${
+                  phase === 'PAUSED'
+                    ? 'pause-backdrop-open opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                <div
+                  className={`pause-panel w-full max-w-sm max-h-full overflow-y-auto bg-[#080d18]/92 border border-[#4c6288]/85 rounded-lg p-6 text-center shadow-[0_24px_64px_rgba(0,0,0,0.85),0_0_32px_rgba(56,189,248,0.1)] ${
+                    phase === 'PAUSED'
+                      ? 'opacity-100 scale-100 translate-y-0'
+                      : 'opacity-0 scale-[0.88] translate-y-2.5'
+                  }`}
+                >
                   <h2 className="font-display text-2xl font-bold text-white mb-1">Jogo Pausado</h2>
                   <p className="text-xs text-slate-400 mb-5">
                     {hud.mode === 'story' && hud.storyInfo
@@ -2341,6 +2379,7 @@ export default function App() {
                         <button
                           key={item.id}
                           type="button"
+                          tabIndex={phase === 'PAUSED' ? 0 : -1}
                           onMouseEnter={() => {
                             if (pauseCursor !== idx) {
                               setPauseCursor(idx);
@@ -2373,6 +2412,7 @@ export default function App() {
                         <button
                           key={item.id}
                           type="button"
+                          tabIndex={phase === 'PAUSED' ? 0 : -1}
                           onMouseEnter={() => {
                             if (pauseCursor !== idx) {
                               setPauseCursor(idx);
@@ -2791,195 +2831,164 @@ export default function App() {
         )}
       </main>
 
-      {/* FULL-SCREEN TITLE MENU OVERLAY */}
+      {/* FULL-SCREEN TITLE MENU OVERLAY (Over Live Animated Sanctuary Canvas) */}
       {isTitle && (
-        <div
-          ref={titleOverlayRef}
-          className={`fixed inset-0 z-30 flex flex-col justify-between overflow-y-auto px-5 py-3.5 sm:px-8 sm:py-5 backdrop-blur-[2px] transition-opacity duration-500 ease-out motion-reduce:transition-none ${
-            titleVisible ? 'opacity-100' : 'opacity-0'
-          }`}
-          style={{
-            background:
-              'radial-gradient(circle at 50% 42%, rgba(4, 6, 12, 0.84) 0%, rgba(3, 5, 10, 0.93) 68%, rgba(2, 4, 8, 0.98) 100%)',
-          }}
-        >
-          {/* Top-right sound button & active setup line */}
+        <>
+          {menuView === 'main' && <MenuAmbientMotes />}
+
           <div
-            className={`flex items-center justify-between gap-4 shrink-0 transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-              titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2'
-            }`}
+            ref={titleOverlayRef}
+            className={`fixed inset-0 z-30 flex flex-col justify-between overflow-y-auto px-5 py-3.5 sm:px-8 sm:py-4 transition-opacity duration-500 ease-out motion-reduce:transition-none ${
+              menuView !== 'main' ? 'backdrop-blur-[2px]' : ''
+            } ${titleVisible ? 'opacity-100' : 'opacity-0'}`}
+            style={{
+              background:
+                menuView === 'main'
+                  ? 'radial-gradient(circle at 50% 45%, rgba(5, 8, 16, 0.06) 0%, rgba(4, 7, 15, 0.24) 72%, rgba(2, 4, 9, 0.58) 100%)'
+                  : 'radial-gradient(circle at 50% 42%, rgba(5, 8, 16, 0.80) 0%, rgba(3, 5, 11, 0.90) 68%, rgba(2, 4, 8, 0.96) 100%)',
+            }}
           >
-            <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-slate-200 font-medium">{activeModeObj.name}</span>
-              <span aria-hidden="true">·</span>
-              <span>{activeCharmObj.name}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono-num text-sky-200/90">
-                Conquistas {unlockedCount}/{ACHIEVEMENTS.length}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono-num text-slate-300">
-                Bestiário {discoveredCount}/{BESTIARY_ENTRIES.length}
-              </span>
-              {settings.gamepadEnabled && connectedGamepad && (
-                <>
-                  <span aria-hidden="true">·</span>
+            {/* Top-right sound button */}
+            <div
+              className={`flex items-center justify-between gap-4 shrink-0 transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+                titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2'
+              }`}
+            >
+              <div className="text-[11px] sm:text-xs text-slate-300/85 drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)] flex flex-wrap items-center gap-x-2 gap-y-1">
+                {settings.gamepadEnabled && connectedGamepad && (
                   <span className="inline-flex items-center gap-1 text-sky-300 font-medium">
                     <Gamepad2 className="w-3.5 h-3.5" />
                     <span>{connectedGamepad.label}</span>
                   </span>
-                </>
-              )}
+                )}
+              </div>
+
+              <SecondaryMenuPlaque
+                variant="compact"
+                onClick={toggleMute}
+                ariaLabel={settings.muted ? 'Ativar som' : 'Silenciar som'}
+                className="h-[32px] px-4 text-xs font-medium shrink-0"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {settings.muted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-slate-300" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-sky-200" />
+                  )}
+                  <span>{settings.muted ? 'Mudo' : 'Som'}</span>
+                </span>
+              </SecondaryMenuPlaque>
             </div>
 
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={settings.muted ? 'Ativar som' : 'Silenciar som'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400"
-            >
-              {settings.muted ? (
-                <VolumeX className="w-3.5 h-3.5" />
-              ) : (
-                <Volume2 className="w-3.5 h-3.5" />
-              )}
-              <span>{settings.muted ? 'Mudo' : 'Som'}</span>
-            </button>
-          </div>
+            {/* Center Monumental Title & Navigation */}
+            <div className="my-auto py-2 flex flex-col items-center justify-center w-full">
+              {menuView === 'main' && (
+                <div className="w-full max-w-[464px] text-center">
+                  <div
+                    className={`transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+                      menuEntered
+                        ? 'opacity-100 translate-y-0 scale-100'
+                        : 'opacity-0 translate-y-3 scale-95'
+                    }`}
+                    style={{ transitionDelay: '40ms' }}
+                  >
+                    <HeroKnightCrest />
+                  </div>
 
-          {/* Center Monumental Title & Navigation */}
-          <div className="my-auto py-2 flex flex-col items-center justify-center w-full">
-            {menuView === 'main' && (
-              <div className="w-full max-w-xl text-center">
-                <div
-                  className={`transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-                    menuEntered
-                      ? 'opacity-100 translate-y-0 scale-100'
-                      : 'opacity-0 translate-y-3 scale-95'
-                  }`}
-                  style={{ transitionDelay: '40ms' }}
-                >
-                  <PixelCrestEmblem />
-                </div>
+                  <h1
+                    className={`mt-2 mb-5 font-display font-bold text-[#f8fafc] uppercase drop-shadow-[0_6px_26px_rgba(0,0,0,0.95)] transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+                      menuEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
+                    }`}
+                    style={{ transitionDelay: '100ms' }}
+                  >
+                    <span className="block text-[1.9rem] sm:text-[2.35rem] md:text-[2.65rem] leading-[1.04] tracking-[0.07em]">
+                      Cavaleiro do
+                    </span>
+                    <span className="mt-0.5 flex items-center justify-center gap-2 sm:gap-3">
+                      <TitleFlourish side="left" />
+                      <span className="text-[1.95rem] sm:text-[2.4rem] md:text-[2.7rem] leading-[1.02] tracking-[0.11em]">
+                        Abismo
+                      </span>
+                      <TitleFlourish side="right" />
+                    </span>
+                  </h1>
 
-                <h1
-                  className={`mt-2 font-display text-3xl sm:text-4xl md:text-5xl font-bold text-white tracking-wider drop-shadow-[0_6px_28px_rgba(0,0,0,0.9)] transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-                    menuEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
-                  }`}
-                  style={{ transitionDelay: '100ms' }}
-                >
-                  Cavaleiro do Abismo
-                </h1>
-
-                <div
-                  className={`mt-2.5 mb-4 h-px w-36 mx-auto bg-gradient-to-r from-transparent via-slate-500/60 to-transparent transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-                    menuEntered ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-50'
-                  }`}
-                  style={{ transitionDelay: '150ms' }}
-                />
-
-                <nav aria-label="Menu principal" className="flex flex-col items-center gap-2.5">
-                  {mainMenuItems[0] && (() => {
-                    const startItem = mainMenuItems[0];
-                    const selected = menuCursor === 0;
-                    return (
-                      <div
-                        key={startItem.id}
-                        className={`w-full max-w-sm transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-                          menuEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
-                        }`}
-                        style={{ transitionDelay: '190ms' }}
-                      >
-                        <button
-                          type="button"
-                          onMouseEnter={() => {
-                            if (menuCursor !== 0) {
-                              setMenuCursor(0);
-                              sound.playMenuMove();
-                            }
-                          }}
-                          onClick={startItem.action}
-                          className={`w-full flex items-center justify-center gap-3 px-6 py-2.5 rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                            selected
-                              ? 'text-white scale-[1.02] bg-slate-800/85 border border-sky-300/75 shadow-[0_0_24px_rgba(125,211,252,0.18)]'
-                              : 'text-slate-100 bg-[#070b15]/92 border border-slate-700/80 hover:text-white hover:border-slate-500'
-                          }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`w-2 h-2 rotate-45 transition-opacity ${
-                              selected ? 'bg-sky-200 opacity-100' : 'opacity-0'
-                            }`}
-                          />
-                          <span className="font-display text-lg sm:text-xl font-bold tracking-wide">
-                            {startItem.label}
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className={`w-2 h-2 rotate-45 transition-opacity ${
-                              selected ? 'bg-sky-200 opacity-100' : 'opacity-0'
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    );
-                  })()}
-
-                  <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {mainMenuItems.slice(1).map((item, offsetIdx, arr) => {
-                      const idx = offsetIdx + 1;
-                      const selected = idx === menuCursor;
-                      const isTrailingOdd =
-                        offsetIdx === arr.length - 1 && arr.length % 2 === 1;
+                  <nav aria-label="Menu principal" className="flex flex-col items-center gap-2.5">
+                    {mainMenuItems[0] && (() => {
+                      const startItem = mainMenuItems[0];
+                      const selected = menuCursor === 0;
                       return (
                         <div
-                          key={item.id}
-                          className={`transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-                            isTrailingOdd ? 'sm:col-span-2' : ''
-                          } ${
+                          key={startItem.id}
+                          className={`w-full max-w-[432px] transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
                             menuEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
                           }`}
-                          style={{ transitionDelay: `${240 + offsetIdx * 45}ms` }}
+                          style={{ transitionDelay: '180ms' }}
                         >
-                          <button
-                            type="button"
+                          <PrimaryMenuPlaque
+                            label={startItem.label}
+                            selected={selected}
                             onMouseEnter={() => {
-                              if (menuCursor !== idx) {
-                                setMenuCursor(idx);
+                              if (menuCursor !== 0) {
+                                setMenuCursor(0);
                                 sound.playMenuMove();
                               }
                             }}
-                            onClick={item.action}
-                            className={`w-full flex items-center justify-between gap-2 px-4 py-2 rounded-md transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                              selected
-                                ? 'text-white bg-slate-800/85 border border-sky-300/60 shadow-[0_0_20px_rgba(125,211,252,0.14)]'
-                                : 'text-slate-300/95 bg-[#070b15]/90 border border-slate-800/85 hover:text-white hover:border-slate-600'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <span
-                                aria-hidden="true"
-                                className={`w-1.5 h-1.5 rotate-45 shrink-0 transition-opacity ${
-                                  selected ? 'bg-sky-200 opacity-100' : 'opacity-0'
-                                }`}
-                              />
-                              <span className="font-display text-sm sm:text-base font-semibold tracking-wide truncate">
-                                {item.label}
-                              </span>
-                            </span>
-                            {item.meta && (
-                              <span className="text-[11px] font-mono-num text-sky-200/85 shrink-0">
-                                {item.meta}
-                              </span>
-                            )}
-                          </button>
+                            onClick={startItem.action}
+                          />
                         </div>
                       );
-                    })}
-                  </div>
-                </nav>
-              </div>
-            )}
+                    })()}
+
+                    <div className="w-full max-w-[446px] grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {mainMenuItems.slice(1).map((item, offsetIdx, arr) => {
+                        const idx = offsetIdx + 1;
+                        const selected = idx === menuCursor;
+                        const isTrailingOdd =
+                          offsetIdx === arr.length - 1 && arr.length % 2 === 1;
+                        return (
+                          <div
+                            key={item.id}
+                            className={`transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+                              isTrailingOdd ? 'sm:col-span-2' : ''
+                            } ${
+                              menuEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
+                            }`}
+                            style={{ transitionDelay: `${230 + offsetIdx * 40}ms` }}
+                          >
+                            <SecondaryMenuPlaque
+                              variant={isTrailingOdd ? 'full' : 'half'}
+                              centered={!item.meta}
+                              selected={selected}
+                              onMouseEnter={() => {
+                                if (menuCursor !== idx) {
+                                  setMenuCursor(idx);
+                                  sound.playMenuMove();
+                                }
+                              }}
+                              onClick={item.action}
+                              className="w-full h-[38px] px-4"
+                            >
+                              <span className="small-caps-display text-[13px] sm:text-[14px] font-semibold tracking-[0.07em] truncate">
+                                {item.label}
+                              </span>
+                              {item.meta && (
+                                <span
+                                  className={`text-[11px] font-medium shrink-0 ${
+                                    selected ? 'text-sky-200' : 'text-[#89b9de]'
+                                  }`}
+                                >
+                                  {item.meta}
+                                </span>
+                              )}
+                            </SecondaryMenuPlaque>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </nav>
+                </div>
+              )}
 
             {menuView === 'mode' && (
               <div className="w-full max-w-4xl">
@@ -2998,7 +3007,7 @@ export default function App() {
                       sound.playMenuMove();
                       setMenuView('main');
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Voltar</span>
@@ -3119,7 +3128,7 @@ export default function App() {
                       setConfirmResetCharms(false);
                       setMenuView('main');
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Voltar</span>
@@ -3263,7 +3272,7 @@ export default function App() {
                       setConfirmResetAchievements(false);
                       setMenuView('main');
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Voltar</span>
@@ -3287,19 +3296,25 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mb-5">
-                  {ACHIEVEMENTS.map((def) => {
+                  {ACHIEVEMENTS.map((def, idx) => {
                     const prog = getAchievementProgress(def, achievements);
                     const pct = Math.round((prog.current / prog.target) * 100);
                     return (
                       <div
                         key={def.id}
-                        className={`p-4 rounded-lg border flex items-start gap-3.5 transition-colors ${
+                        className={`p-4 rounded-lg border flex items-start gap-3.5 transition-all ${
                           prog.unlocked
-                            ? 'bg-slate-800/60 border-sky-300/60 text-white'
+                            ? 'bg-slate-800/80 border-sky-300/80 text-white shadow-[0_0_24px_rgba(125,211,252,0.12)]'
                             : 'bg-[#080d18]/85 border-slate-800 text-slate-300'
                         }`}
                       >
-                        <PixelAchievementIcon id={def.id} unlocked={prog.unlocked} />
+                        <div className={prog.unlocked ? '' : 'grayscale opacity-35'}>
+                          <PixelAchievementIcon
+                            id={def.id}
+                            unlocked={prog.unlocked}
+                            delayMs={idx * 450}
+                          />
+                        </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <span className="font-display text-sm sm:text-base font-bold truncate">
@@ -3394,7 +3409,7 @@ export default function App() {
                       setConfirmResetBestiary(false);
                       setMenuView('main');
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Voltar</span>
@@ -3443,12 +3458,12 @@ export default function App() {
                     return (
                       <div
                         key={entry.kind}
-                        className={`p-4 rounded-lg border flex items-start gap-3.5 transition-colors ${
+                        className={`bestiary-card group p-4 rounded-lg border flex items-start gap-3.5 ${
                           unlocked
                             ? rec.defeated > 0
-                              ? 'bg-slate-800/55 border-sky-300/50 text-white'
-                              : 'bg-[#080d18]/90 border-slate-700 text-slate-200'
-                            : 'bg-[#080d18]/75 border-slate-800/90 text-slate-400'
+                              ? 'bg-slate-800/55 border-sky-300/50 hover:border-sky-200/80 hover:bg-slate-800/75 text-white'
+                              : 'bg-[#080d18]/90 border-slate-700 hover:border-sky-300/60 hover:bg-[#0c1426]/95 text-slate-200'
+                            : 'bg-[#080d18]/75 border-slate-800/90 hover:border-slate-600/80 text-slate-400'
                         }`}
                       >
                         <PixelCreaturePreview
@@ -3598,7 +3613,7 @@ export default function App() {
                       sound.playMenuMove();
                       setMenuView('main');
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Voltar</span>
@@ -3733,7 +3748,7 @@ export default function App() {
                       sound.playMenuMove();
                       setMenuView('main');
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium text-slate-200 bg-[#080d18]/90 border border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="gothic-plaque inline-flex items-center gap-1.5 px-4 py-2 rounded-xs text-xs font-medium text-slate-200 hover:text-white cursor-pointer whitespace-nowrap"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Voltar</span>
@@ -3792,22 +3807,23 @@ export default function App() {
             )}
           </div>
 
-          {/* Bottom Navigation Hint */}
-          <div
-            className={`shrink-0 text-center text-xs text-slate-400 transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
-              titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
-            }`}
-            style={{ transitionDelay: '220ms' }}
-          >
-            {menuView === 'main'
-              ? connectedGamepad
-                ? 'Setas / Analógico para navegar · Enter / ✕ para confirmar'
-                : 'Setas / WASD para navegar · Enter para confirmar'
-              : connectedGamepad
-                ? 'Setas / Analógico para navegar · ✕ para selecionar · ○ / Esc para voltar'
-                : 'Setas / WASD para navegar · Enter para selecionar · Esc para voltar'}
+            {/* Bottom Navigation Hint */}
+            <div
+              className={`shrink-0 text-center text-xs text-slate-300/85 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] transition-all duration-500 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+                titleVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+              }`}
+              style={{ transitionDelay: '220ms' }}
+            >
+              {menuView === 'main'
+                ? connectedGamepad
+                  ? 'Setas / Analógico para navegar · Enter / ✕ para confirmar'
+                  : 'Setas/WASD para navegar · Enter para confirmar'
+                : connectedGamepad
+                  ? 'Setas / Analógico para navegar · ✕ para selecionar · ○ / Esc para voltar'
+                  : 'Setas / WASD para navegar · Enter para selecionar · Esc para voltar'}
+            </div>
           </div>
-        </div>
+        </>
       )}
 
     </div>

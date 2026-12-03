@@ -3,9 +3,16 @@ import {
   ARENA_HAZARDS,
   ARENA_PLATFORMS,
   LANTERN_POSITIONS,
-  buildStageBackground,
-  getArenaBackground,
+  PARALLAX_BLEED_X,
+  PARALLAX_BLEED_Y,
+  StageLanternPlacement,
+  ThemeAtmosphere,
+  buildStageForeground,
+  getArenaForeground,
+  getParallaxBackdrop,
+  getStageLanternPositions,
   getThemeAtmosphere,
+  getTitleMenuLayers,
 } from './arena';
 import { sound } from './audio';
 import { BestiaryEvent } from './bestiary';
@@ -19,9 +26,11 @@ import {
 } from './story';
 import {
   AmbientMote,
+  AtmosphericDustParticle,
   ChapterThemeId,
   CharmId,
   ContextualTip,
+  DashCollisionSparkParticle,
   Enemy,
   EnemyKind,
   GAME_HEIGHT,
@@ -35,10 +44,15 @@ import {
   Platform,
   PlayerState,
   Projectile,
+  RENDER_SCALE,
   Rect,
   RunConfig,
   SlashDirection,
   StoryCheckpoint,
+  WaterPuddle,
+  WaterRippleParticle,
+  WeatherKind,
+  WeatherParticle,
 } from './types';
 
 function rectsOverlap(a: Rect, b: Rect): boolean {
@@ -100,6 +114,10 @@ export class HollowArenaEngine {
   private soulAbsorbTimer = 0;
   private shakeTimer = 0;
   private shakeMagnitude = 0;
+  private camX = 0;
+  private camY = 0;
+  private camVelX = 0;
+  private camVelY = 0;
   private globalTime = 0;
 
   private phase: GamePhase = 'TITLE_MENU';
@@ -152,6 +170,15 @@ export class HollowArenaEngine {
   private prevUpHeld = false;
   private lastBossDefeatPos: { x: number; y: number } | null = null;
   private storyBgCache = new Map<string, HTMLCanvasElement>();
+  private mistPuffCache = new Map<string, HTMLCanvasElement>();
+  private weatherTheme: ChapterThemeId = 'abyss';
+  private weatherParticles: WeatherParticle[] = [];
+  private atmosphericDustTheme: ChapterThemeId = 'abyss';
+  private atmosphericDust: AtmosphericDustParticle[] = [];
+  private puddlesKey = '';
+  private puddles: WaterPuddle[] = [];
+  private waterRipples: WaterRippleParticle[] = [];
+  private dashCollisionSparks: DashCollisionSparkParticle[] = [];
 
   constructor(
     onPhaseChange: (phase: GamePhase) => void,
@@ -170,7 +197,10 @@ export class HollowArenaEngine {
     this.onStoryComplete = onStoryComplete;
     this.onCheckpointChange = onCheckpointChange;
     this.initMotes();
+    this.initWeatherParticles('abyss');
+    this.initAtmosphericDust('abyss');
     this.resetWorld();
+    this.syncStagePuddles();
   }
 
   public setScreenShake(enabled: boolean) {
@@ -245,25 +275,221 @@ export class HollowArenaEngine {
       });
     }
 
-    // 4. Tiny Lumafly light specks orbiting each hanging lantern
-    for (const lantern of LANTERN_POSITIONS) {
-      for (let j = 0; j < 3; j++) {
-        this.motes.push({
-          kind: 'lantern_fly',
-          x: lantern.x,
-          y: lantern.y,
-          vx: 0,
-          vy: 0,
-          size: 1,
-          phase: (j * Math.PI * 2) / 3 + Math.random(),
-          swayAmp: 9 + j * 3,
-          swaySpeed: 1.4 + j * 0.35,
-          baseAlpha: 0.36 + j * 0.08,
-          color: j === 0 ? '#ffffff' : '#7dd3fc',
-          anchorX: lantern.x + 1,
-          anchorY: lantern.y - 1,
-        });
+    // 4. Tiny Lumafly light specks orbiting each stage lantern
+    this.syncLanternMotes();
+  }
+
+  private initWeatherParticles(theme: ChapterThemeId) {
+    this.weatherTheme = theme;
+    this.weatherParticles = [];
+
+    const minX = -PARALLAX_BLEED_X - 8;
+    const spanX = GAME_WIDTH + (PARALLAX_BLEED_X + 8) * 2;
+    const minY = 12;
+    const spanY = GAME_HEIGHT - 34;
+
+    const pushParticle = (
+      kind: WeatherKind,
+      band: 'far' | 'mid',
+      vx: number,
+      vy: number,
+      size: number,
+      swayAmp: number,
+      swaySpeed: number,
+      alpha: number,
+      color: string,
+      glowColor?: string
+    ) => {
+      this.weatherParticles.push({
+        kind,
+        band,
+        x: minX + Math.random() * spanX,
+        y: minY + Math.random() * spanY,
+        vx,
+        vy,
+        size,
+        phase: Math.random() * Math.PI * 2,
+        swayAmp,
+        swaySpeed,
+        alpha,
+        color,
+        glowColor,
+      });
+    };
+
+    if (theme === 'surface') {
+      // Cap. 4 - Ruínas da Superfície: nevasca fria e flocos soprados pelo vento
+      const snowColors = ['#e2e8f0', '#f8fafc', '#cbd5e1', '#bae6fd'];
+      for (let i = 0; i < 66; i++) {
+        const band: 'far' | 'mid' = i < 32 ? 'far' : 'mid';
+        const isLarge = band === 'mid' && i % 3 === 0;
+        const speedScale = band === 'far' ? 0.64 : 1;
+        pushParticle(
+          'snow',
+          band,
+          (-5 - Math.random() * 8) * speedScale,
+          (14 + Math.random() * 14) * speedScale,
+          isLarge ? 1.5 : band === 'mid' ? 1 : 0.5,
+          (4.5 + Math.random() * 5.5) * speedScale,
+          1.3 + Math.random() * 1.2,
+          band === 'far' ? 0.34 + Math.random() * 0.22 : 0.56 + Math.random() * 0.3,
+          snowColors[i % snowColors.length],
+          isLarge ? '#e0f2fe' : undefined
+        );
       }
+      return;
+    }
+
+    if (theme === 'fungal') {
+      // Cap. 2 - Cavernas da Infecção: esporos bioluminescentes e poeira úmida
+      const sporeColors = ['#5eead4', '#6ee7b7', '#99f6e4', '#fde68a'];
+      const dustColors = ['#4b7a75', '#679992', '#94b8b2'];
+      for (let i = 0; i < 48; i++) {
+        const band: 'far' | 'mid' = i < 22 ? 'far' : 'mid';
+        const isSpore = i % 3 !== 0;
+        const speedScale = band === 'far' ? 0.68 : 1;
+        if (isSpore) {
+          const color = sporeColors[i % sporeColors.length];
+          pushParticle(
+            'spore',
+            band,
+            (Math.random() - 0.5) * 4.5,
+            (-3.2 - Math.random() * 5.2) * speedScale,
+            band === 'mid' && i % 4 === 0 ? 1 : 0.5,
+            (3.5 + Math.random() * 4.5) * speedScale,
+            0.95 + Math.random() * 0.9,
+            band === 'far' ? 0.3 + Math.random() * 0.2 : 0.48 + Math.random() * 0.28,
+            color,
+            color === '#fde68a' ? '#f59e0b' : '#2dd4bf'
+          );
+        } else {
+          pushParticle(
+            'dust',
+            band,
+            (-1.8 - Math.random() * 2.5) * speedScale,
+            (2.2 + Math.random() * 3.4) * speedScale,
+            band === 'mid' ? 1 : 0.5,
+            2.5 + Math.random() * 3,
+            0.8 + Math.random() * 0.7,
+            band === 'far' ? 0.22 + Math.random() * 0.14 : 0.32 + Math.random() * 0.18,
+            dustColors[i % dustColors.length]
+          );
+        }
+      }
+      return;
+    }
+
+    if (theme === 'sanctuary') {
+      // Cap. 3 - Santuário Marcial: poeira de incenso dourada e pétalas ao vento
+      const petalColors = ['#c4b5fd', '#e2e8f0', '#ddd6fe', '#a5b4fc'];
+      const incenseColors = ['#a5b4fc', '#cbd5e1', '#fde68a', '#94a3b8'];
+      for (let i = 0; i < 46; i++) {
+        const band: 'far' | 'mid' = i < 20 ? 'far' : 'mid';
+        const isPetal = i % 3 === 0;
+        const speedScale = band === 'far' ? 0.68 : 1;
+        if (isPetal) {
+          pushParticle(
+            'petal',
+            band,
+            (-4.2 - Math.random() * 5.5) * speedScale,
+            (6.5 + Math.random() * 6.5) * speedScale,
+            1,
+            (6 + Math.random() * 6.5) * speedScale,
+            1.2 + Math.random() * 1.0,
+            band === 'far' ? 0.28 + Math.random() * 0.18 : 0.45 + Math.random() * 0.25,
+            petalColors[i % petalColors.length]
+          );
+        } else {
+          const rises = i % 2 === 0;
+          pushParticle(
+            'dust',
+            band,
+            ((Math.random() - 0.5) * 4 - 1.5) * speedScale,
+            (rises ? -2.4 - Math.random() * 3.6 : 2.2 + Math.random() * 3.2) * speedScale,
+            band === 'mid' && i % 5 === 0 ? 1 : 0.5,
+            3 + Math.random() * 3.5,
+            0.85 + Math.random() * 0.85,
+            band === 'far' ? 0.22 + Math.random() * 0.15 : 0.34 + Math.random() * 0.22,
+            incenseColors[i % incenseColors.length]
+          );
+        }
+      }
+      return;
+    }
+
+    // Cap. 1 - Profundezas do Abismo (e modos clássicos/menu): cinzas frias e poeira em suspensão
+    const abyssColors = ['#64748b', '#94a3b8', '#cbd5e1', '#7dd3fc'];
+    for (let i = 0; i < 44; i++) {
+      const band: 'far' | 'mid' = i < 22 ? 'far' : 'mid';
+      const speedScale = band === 'far' ? 0.66 : 1;
+      const isPaleSpeck = i % 6 === 0;
+      pushParticle(
+        'dust',
+        band,
+        (-2.2 - Math.random() * 3.2) * speedScale,
+        (2.8 + Math.random() * 4.4) * speedScale,
+        band === 'mid' && i % 4 === 0 ? 1 : 0.5,
+        (2.4 + Math.random() * 3.4) * speedScale,
+        0.8 + Math.random() * 0.8,
+        band === 'far' ? 0.2 + Math.random() * 0.16 : 0.32 + Math.random() * 0.22,
+        isPaleSpeck ? abyssColors[3] : abyssColors[i % 3],
+        isPaleSpeck ? '#38bdf8' : undefined
+      );
+    }
+  }
+
+  private initAtmosphericDust(theme: ChapterThemeId) {
+    this.atmosphericDustTheme = theme;
+    this.atmosphericDust = [];
+
+    const minX = -PARALLAX_BLEED_X - 10;
+    const spanX = GAME_WIDTH + (PARALLAX_BLEED_X + 10) * 2;
+    const minY = 14;
+    const spanY = GAME_HEIGHT - 36;
+
+    const paletteByTheme: Record<
+      ChapterThemeId,
+      { colors: string[]; halos: string[] }
+    > = {
+      abyss: {
+        colors: ['#cbd5e1', '#e2e8f0', '#94a3b8', '#bae6fd'],
+        halos: ['rgba(125, 211, 252, 0.32)', 'rgba(148, 163, 184, 0.24)'],
+      },
+      fungal: {
+        colors: ['#a7f3d0', '#d9f99d', '#fde68a', '#99f6e4'],
+        halos: ['rgba(52, 211, 153, 0.3)', 'rgba(251, 191, 36, 0.24)'],
+      },
+      sanctuary: {
+        colors: ['#e9d5ff', '#fde68a', '#cbd5e1', '#fbcfe8'],
+        halos: ['rgba(216, 180, 254, 0.3)', 'rgba(251, 191, 36, 0.24)'],
+      },
+      surface: {
+        colors: ['#fef9c3', '#f8fafc', '#e2e8f0', '#bae6fd'],
+        halos: ['rgba(253, 224, 71, 0.28)', 'rgba(186, 230, 253, 0.26)'],
+      },
+    };
+
+    const pal = paletteByTheme[theme] ?? paletteByTheme.abyss;
+
+    for (let i = 0; i < 64; i++) {
+      const depth: 'deep' | 'recess' = i < 30 ? 'deep' : 'recess';
+      const isDeep = depth === 'deep';
+      this.atmosphericDust.push({
+        depth,
+        x: minX + Math.random() * spanX,
+        y: minY + Math.random() * spanY,
+        vx: (Math.random() - 0.52) * (isDeep ? 2.4 : 3.6),
+        vy: (Math.random() - 0.48) * (isDeep ? 1.8 : 2.6),
+        radius: isDeep ? 0.45 + Math.random() * 0.45 : 0.65 + Math.random() * 0.75,
+        phase: Math.random() * Math.PI * 2,
+        bobSpeed: 0.45 + Math.random() * 0.55,
+        bobAmp: isDeep ? 1.2 + Math.random() * 1.4 : 1.8 + Math.random() * 2.2,
+        swaySpeed: 0.35 + Math.random() * 0.45,
+        swayAmp: isDeep ? 1.6 + Math.random() * 1.8 : 2.2 + Math.random() * 2.6,
+        alpha: isDeep ? 0.16 + Math.random() * 0.18 : 0.24 + Math.random() * 0.26,
+        color: pal.colors[i % pal.colors.length],
+        haloColor: pal.halos[i % pal.halos.length],
+      });
     }
   }
 
@@ -291,6 +517,7 @@ export class HollowArenaEngine {
       dashCooldown: 0,
       dashDir: 1,
       dashTrailTimer: 0,
+      dashWallHitThisDash: false,
       canAirDash: true,
       canDoubleJump: true,
       doubleJumpTimer: 0,
@@ -303,6 +530,10 @@ export class HollowArenaEngine {
       castTimer: 0,
       castCooldown: 0,
       animTime: 0,
+      walkCycle: 0,
+      landSquashTimer: 0,
+      jumpSquashTimer: 0,
+      tiltAngle: 0,
       afterimages: [],
     };
     this.enemies = [];
@@ -331,6 +562,10 @@ export class HollowArenaEngine {
     this.focusBurstTimer = 0;
     this.soulAbsorbTimer = 0;
     this.shakeTimer = 0;
+    this.camX = 0;
+    this.camY = 0;
+    this.camVelX = 0;
+    this.camVelY = 0;
     this.bannerText = null;
     this.bannerTimer = 0;
     this.bannerSeq = 0;
@@ -363,6 +598,10 @@ export class HollowArenaEngine {
     this.storyCheckpointSavedThisStage = false;
     this.prevUpHeld = false;
     this.lastBossDefeatPos = null;
+    this.waterRipples = [];
+    this.dashCollisionSparks = [];
+    this.puddlesKey = '';
+    this.syncStagePuddles();
   }
 
   private isStoryMode(): boolean {
@@ -396,14 +635,71 @@ export class HollowArenaEngine {
     return this.getCurrentStoryStage().hazards;
   }
 
+  private getActiveStoryBlockedRects(): Rect[] {
+    if (!this.isStoryMode()) return [];
+    const stage = this.getCurrentStoryStage();
+    const rects: Rect[] = [...stage.puzzles];
+    if (stage.gate) rects.push(stage.gate);
+    if (stage.exitPortal) rects.push(stage.exitPortal);
+    rects.push({
+      x: stage.playerSpawn.x - 10,
+      y: stage.playerSpawn.y - 24,
+      w: 34,
+      h: 42,
+    });
+    return rects;
+  }
+
+  private getActiveLanternPositions(): StageLanternPlacement[] {
+    if (!this.isStoryMode()) {
+      return LANTERN_POSITIONS.map((l) => ({
+        x: l.x,
+        y: l.y,
+        footY: l.y < 120 ? 128 : 176,
+      }));
+    }
+    const stage = this.getCurrentStoryStage();
+    return getStageLanternPositions(
+      stage.platforms,
+      stage.hazards,
+      this.getActiveStoryBlockedRects()
+    );
+  }
+
+  private syncLanternMotes() {
+    this.motes = this.motes.filter((m) => m.kind !== 'lantern_fly');
+    const lanterns = this.getActiveLanternPositions();
+    for (const lantern of lanterns) {
+      for (let j = 0; j < 3; j++) {
+        this.motes.push({
+          kind: 'lantern_fly',
+          x: lantern.x,
+          y: lantern.y,
+          vx: 0,
+          vy: 0,
+          size: 1,
+          phase: (j * Math.PI * 2) / 3 + Math.random(),
+          swayAmp: 9 + j * 3,
+          swaySpeed: 1.4 + j * 0.35,
+          baseAlpha: 0.36 + j * 0.08,
+          color: j === 0 ? '#ffffff' : '#7dd3fc',
+          anchorX: lantern.x + 1,
+          anchorY: lantern.y - 1,
+        });
+      }
+    }
+  }
+
   private getActiveBackground(): HTMLCanvasElement {
-    if (!this.isStoryMode()) return getArenaBackground();
+    if (!this.isStoryMode()) return getArenaForeground();
     const chapter = this.getCurrentStoryChapter();
     const stage = this.getCurrentStoryStage();
     const cacheKey = `${chapter.theme}-${chapter.chapterNumber}-${stage.stageNumber}-${stage.title}`;
     const cached = this.storyBgCache.get(cacheKey);
     if (cached) return cached;
-    const built = buildStageBackground(stage.platforms, stage.hazards, chapter.theme);
+    const built = buildStageForeground(stage.platforms, stage.hazards, chapter.theme, {
+      blockedRects: this.getActiveStoryBlockedRects(),
+    });
     this.storyBgCache.set(cacheKey, built);
     return built;
   }
@@ -433,6 +729,15 @@ export class HollowArenaEngine {
     this.storyCampfireCooldown = 0;
     this.storyCheckpointSavedThisStage = false;
     this.lastBossDefeatPos = null;
+    this.camX = 0;
+    this.camY = 0;
+    this.camVelX = 0;
+    this.camVelY = 0;
+    this.waterRipples = [];
+    this.dashCollisionSparks = [];
+    this.puddlesKey = '';
+    this.syncStagePuddles();
+    this.syncLanternMotes();
   }
 
   private spawnStoryStageEnemies() {
@@ -580,6 +885,7 @@ export class HollowArenaEngine {
     this.enemies = [];
     this.projectiles = [];
     this.particles = [];
+    this.dashCollisionSparks = [];
     this.player.x = stage.playerSpawn.x;
     this.player.y = stage.playerSpawn.y - 72;
     this.player.facing = stage.playerSpawn.facing;
@@ -621,6 +927,7 @@ export class HollowArenaEngine {
       this.player.y = stage.playerSpawn.y - 72;
       this.player.facing = stage.playerSpawn.facing;
     } else {
+      this.syncLanternMotes();
       this.player.x = 234;
       this.player.y = 148;
       this.player.facing = 1;
@@ -984,25 +1291,194 @@ export class HollowArenaEngine {
     normalX = 0,
     normalY = 0
   ) {
-    const grayShades = ['#475569', '#64748b', '#94a3b8', '#cbd5e1'];
+    const grayShades = ['#2c3547', '#3f4c63', '#64748b', '#94a3b8'];
     for (let i = 0; i < count; i++) {
       const baseAngle =
         normalX !== 0 || normalY !== 0
           ? Math.atan2(normalY, normalX) + (Math.random() - 0.5) * 2.1
           : Math.random() * Math.PI * 2;
       const spd = (0.35 + Math.random() * 0.85) * speed;
-      const life = 0.2 + Math.random() * 0.34;
+      const life = 0.24 + Math.random() * 0.36;
       this.particles.push({
         x,
         y,
         vx: Math.cos(baseAngle) * spd,
-        vy: Math.sin(baseAngle) * spd - (normalY === 0 ? 20 : 0),
-        size: Math.random() > 0.5 ? 2 : 1,
+        vy: Math.sin(baseAngle) * spd - (normalY === 0 ? 22 : 0),
+        size: 1.5 + Math.random() * 2.2,
         color: grayShades[Math.floor(Math.random() * grayShades.length)],
         alpha: 1,
         life,
         maxLife: life,
-        gravity: 220,
+        gravity: 230,
+        kind: 'shard',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 14,
+      });
+    }
+  }
+
+  private spawnImpactBurst(
+    x: number,
+    y: number,
+    sparkCount: number,
+    shardCount: number,
+    speed: number,
+    palette: 'fiery' | 'soul' = 'fiery'
+  ) {
+    // Central radiant flash flare
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 11,
+      color: palette === 'fiery' ? '#fff7d6' : '#e0f2fe',
+      alpha: 1,
+      life: 0.14,
+      maxLife: 0.14,
+      gravity: 0,
+      kind: 'flare',
+      angle: Math.random() * Math.PI,
+    });
+
+    // Sharp radial spark needles (matching image_e5d0f1ed.png burst rays)
+    const sparkPalette =
+      palette === 'fiery'
+        ? ['#ffffff', '#fef08a', '#fb923c', '#f97316']
+        : ['#ffffff', '#e0f2fe', '#7dd3fc', '#fde68a'];
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = (i / sparkCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spd = (0.55 + Math.random() * 0.85) * speed;
+      const life = 0.16 + Math.random() * 0.18;
+      this.particles.push({
+        x: x + Math.cos(ang) * 2,
+        y: y + Math.sin(ang) * 2,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 10,
+        size: 2.2 + Math.random() * 2.5,
+        color: sparkPalette[i % sparkPalette.length],
+        alpha: 1,
+        life,
+        maxLife: life,
+        gravity: 115,
+        kind: 'spark',
+        angle: ang,
+      });
+    }
+
+    // Dark inked angular chitin/stone shards flying outward
+    const shardShades = ['#1b2333', '#2a354a', '#475569', '#0d1320'];
+    for (let i = 0; i < shardCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (0.45 + Math.random() * 0.85) * (speed * 0.88);
+      const life = 0.28 + Math.random() * 0.28;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 4,
+        y: y + (Math.random() - 0.5) * 4,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 26,
+        size: 1.8 + Math.random() * 2.4,
+        color: shardShades[i % shardShades.length],
+        alpha: 0.98,
+        life,
+        maxLife: life,
+        gravity: 240,
+        kind: 'shard',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 16,
+      });
+    }
+  }
+
+  private spawnEnemyAttackSparks(
+    x: number,
+    y: number,
+    sourceDir: SlashDirection | 'spirit',
+    isBoss: boolean,
+    isCrit: boolean
+  ) {
+    if (this.particles.length > 320) return;
+
+    const isSpirit = sourceDir === 'spirit';
+    const useSoulPalette = isSpirit || isCrit;
+    const sparkColors = useSoulPalette
+      ? ['#ffffff', '#e0f2fe', '#7dd3fc', '#38bdf8']
+      : ['#ffffff', '#fef9c3', '#fde047', '#fb923c'];
+    const glintColors = useSoulPalette
+      ? ['#ffffff', '#e0f2fe', '#7dd3fc']
+      : ['#ffffff', '#fef08a', '#bae6fd'];
+
+    const baseAngle =
+      sourceDir === 'right'
+        ? 0
+        : sourceDir === 'left'
+          ? Math.PI
+          : sourceDir === 'down'
+            ? Math.PI / 2
+            : sourceDir === 'up'
+              ? -Math.PI / 2
+              : Math.random() * Math.PI * 2;
+
+    // Central crisp 4-point contact glint right where blade/spell connects
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: isCrit ? 6.8 : isBoss ? 5.6 : 4.8,
+      color: useSoulPalette ? '#bae6fd' : '#fef08a',
+      alpha: 1,
+      life: 0.13,
+      maxLife: 0.13,
+      gravity: 0,
+      kind: 'glint',
+      angle: baseAngle + Math.PI * 0.25,
+      spin: 3.5,
+    });
+
+    // Twinkling floating hit glints around the impact point
+    const glintCount = isCrit ? 5 : isBoss ? 4 : 3;
+    for (let i = 0; i < glintCount; i++) {
+      const ang = baseAngle + (Math.random() - 0.5) * 2.4;
+      const spd = 16 + Math.random() * 34;
+      const life = 0.16 + Math.random() * 0.15;
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 4,
+        y: y + (Math.random() - 0.5) * 4,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 6,
+        size: 2.2 + Math.random() * 1.8,
+        color: glintColors[i % glintColors.length],
+        alpha: 1,
+        life,
+        maxLife: life,
+        gravity: -14,
+        kind: 'glint',
+        angle: Math.random() * Math.PI,
+        spin: (Math.random() - 0.5) * 6,
+      });
+    }
+
+    // Fast ricocheting metallic/energy sparks fanning along the attack vector
+    const sparkCount = isCrit ? 10 : isBoss ? 8 : 6;
+    for (let i = 0; i < sparkCount; i++) {
+      const spread = i < sparkCount - 2 ? 1.85 : Math.PI * 2;
+      const ang = baseAngle + (Math.random() - 0.5) * spread;
+      const spd = 110 + Math.random() * (isCrit ? 115 : 85);
+      const life = 0.14 + Math.random() * 0.14;
+      this.particles.push({
+        x: x + Math.cos(ang) * 1.5,
+        y: y + Math.sin(ang) * 1.5,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 12,
+        size: 1.6 + Math.random() * 1.8,
+        color: sparkColors[i % sparkColors.length],
+        alpha: 1,
+        life,
+        maxLife: life,
+        gravity: 135,
+        kind: 'spark',
+        angle: ang,
       });
     }
   }
@@ -1016,10 +1492,10 @@ export class HollowArenaEngine {
     normalX = 0,
     normalY = -0.35
   ) {
-    const stoneShades = ['#475569', '#64748b', '#94a3b8', '#cbd5e1'];
+    const stoneShades = ['#283347', '#3b4861', '#5a6b8a', '#94a3b8'];
     const dustShades = ['#64748b', '#94a3b8', '#cbd5e1'];
 
-    // Falling stone / carapace chips
+    // Falling stone / carapace angular chips
     for (let i = 0; i < debrisCount; i++) {
       const angle =
         normalX !== 0 || normalY !== 0
@@ -1032,41 +1508,919 @@ export class HollowArenaEngine {
         y: y + (Math.random() - 0.5) * 4,
         vx: Math.cos(angle) * spd,
         vy: Math.sin(angle) * spd - 24,
-        size: Math.random() > 0.52 ? 2 : 1,
+        size: 1.4 + Math.random() * 2.0,
         color: stoneShades[Math.floor(Math.random() * stoneShades.length)],
         alpha: 0.95,
         life,
         maxLife: life,
         gravity: 245,
+        kind: 'shard',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 14,
       });
     }
 
-    // Lingering gray dust puffs
+    // Soft lingering dust puffs
     for (let i = 0; i < dustCount; i++) {
       const angle =
         normalX !== 0 || normalY !== 0
           ? Math.atan2(normalY, normalX) + (Math.random() - 0.5) * 2.4
           : Math.random() * Math.PI * 2;
       const spd = (0.18 + Math.random() * 0.45) * speed;
-      const life = 0.26 + Math.random() * 0.24;
+      const life = 0.28 + Math.random() * 0.24;
       this.particles.push({
         x: x + (Math.random() - 0.5) * 8,
         y: y + (Math.random() - 0.5) * 6,
         vx: Math.cos(angle) * spd,
         vy: Math.sin(angle) * spd - 10,
-        size: Math.random() > 0.35 ? 2 : 1,
+        size: 2.2 + Math.random() * 2.2,
         color: dustShades[Math.floor(Math.random() * dustShades.length)],
-        alpha: 0.7,
+        alpha: 0.55,
         life,
         maxLife: life,
-        gravity: 18,
+        gravity: 16,
+        kind: 'dust',
       });
     }
+  }
+
+  private getGroundDustColors(): [string, string, string] {
+    switch (this.getActiveTheme()) {
+      case 'fungal':
+        return ['#4f7774', '#7ba39b', '#b8dcd2'];
+      case 'sanctuary':
+        return ['#6b6e94', '#9498c2', '#cbd0ea'];
+      case 'surface':
+        return ['#7889a3', '#a5b4cc', '#e2e8f0'];
+      case 'abyss':
+      default:
+        return ['#5f708a', '#94a3b8', '#cbd5e1'];
+    }
+  }
+
+  private getWaterPalette(theme: ChapterThemeId): {
+    deep: string;
+    mid: string;
+    surface: string;
+    ripple: string;
+    highlight: string;
+  } {
+    switch (theme) {
+      case 'fungal':
+        return {
+          deep: '#071c1e',
+          mid: '#0f3638',
+          surface: '#2dd4bf',
+          ripple: '#5eead4',
+          highlight: '#ccfbf1',
+        };
+      case 'sanctuary':
+        return {
+          deep: '#11122b',
+          mid: '#222452',
+          surface: '#818cf8',
+          ripple: '#a5b4fc',
+          highlight: '#e0e7ff',
+        };
+      case 'surface':
+        return {
+          deep: '#0b1e33',
+          mid: '#193b5c',
+          surface: '#7dd3fc',
+          ripple: '#bae6fd',
+          highlight: '#f0f9ff',
+        };
+      case 'abyss':
+      default:
+        return {
+          deep: '#081526',
+          mid: '#122c47',
+          surface: '#38bdf8',
+          ripple: '#7dd3fc',
+          highlight: '#e0f2fe',
+        };
+    }
+  }
+
+  private syncStagePuddles() {
+    const isTitle = this.phase === 'TITLE_MENU';
+    const theme: ChapterThemeId = isTitle ? 'abyss' : this.getActiveTheme();
+    const key = isTitle
+      ? 'title'
+      : this.isStoryMode()
+        ? `story-${this.storyChapterIndex}-${this.storyStageIndex}-${theme}`
+        : `arena-${theme}`;
+    if (key === this.puddlesKey) return;
+    this.puddlesKey = key;
+    this.puddles = [];
+
+    const platforms = isTitle ? ARENA_PLATFORMS : this.getActivePlatforms();
+    const floorSlabs = platforms.filter(
+      (pl) => pl.kind === 'solid' && pl.y === 238 && pl.w >= 54
+    );
+
+    for (const slab of floorSlabs) {
+      if (isTitle || !this.isStoryMode()) {
+        if (slab.x < 100) {
+          this.puddles.push({
+            x: slab.x + 36,
+            y: slab.y,
+            w: Math.min(36, slab.w - 48),
+            theme,
+          });
+        } else if (slab.x < 260) {
+          this.puddles.push({
+            x: slab.x + 16,
+            y: slab.y,
+            w: 32,
+            theme,
+          });
+          this.puddles.push({
+            x: slab.x + slab.w - 48,
+            y: slab.y,
+            w: 30,
+            theme,
+          });
+        } else {
+          this.puddles.push({
+            x: slab.x + 40,
+            y: slab.y,
+            w: Math.min(36, slab.w - 52),
+            theme,
+          });
+        }
+      } else {
+        if (slab.w >= 148) {
+          this.puddles.push({
+            x: slab.x + 16,
+            y: slab.y,
+            w: 34,
+            theme,
+          });
+          this.puddles.push({
+            x: slab.x + slab.w - 48,
+            y: slab.y,
+            w: 32,
+            theme,
+          });
+        } else if (slab.w >= 88) {
+          const pw = 32;
+          this.puddles.push({
+            x: slab.x + Math.round((slab.w - pw) * 0.52),
+            y: slab.y,
+            w: pw,
+            theme,
+          });
+        } else {
+          const pw = 24;
+          this.puddles.push({
+            x: slab.x + Math.round((slab.w - pw) * 0.5),
+            y: slab.y,
+            w: pw,
+            theme,
+          });
+        }
+      }
+    }
+  }
+
+  private findPuddleAt(x: number, footY: number): WaterPuddle | null {
+    for (const p of this.puddles) {
+      if (Math.abs(footY - p.y) <= 2.5 && x >= p.x + 1 && x <= p.x + p.w - 1) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  private spawnWaterRipple(
+    x: number,
+    puddle: WaterPuddle,
+    variant: 'step' | 'turn' | 'dash_start' | 'dash_trail' | 'land' | 'drip',
+    moveDir: number,
+    intensity = 1
+  ) {
+    if (this.waterRipples.length > 90) return;
+
+    const pal = this.getWaterPalette(puddle.theme);
+    const rx = clamp(x, puddle.x + 2, puddle.x + puddle.w - 2);
+    const dir = moveDir >= 0 ? 1 : -1;
+
+    if (variant === 'drip') {
+      const life = 0.44;
+      this.waterRipples.push({
+        kind: 'ring',
+        x: rx,
+        y: puddle.y,
+        vx: 0,
+        vy: 0,
+        radius: 1,
+        maxRadius: 5.5,
+        alpha: 0.6,
+        life,
+        maxLife: life,
+        color: pal.ripple,
+        highlightColor: pal.highlight,
+        puddleX: puddle.x,
+        puddleW: puddle.w,
+      });
+      return;
+    }
+
+    const ringCount = variant === 'land' || variant === 'dash_start' ? 2 : 1;
+    for (let i = 0; i < ringCount; i++) {
+      const life =
+        variant === 'land' || variant === 'dash_start'
+          ? 0.52 + i * 0.14
+          : variant === 'dash_trail'
+            ? 0.42
+            : 0.46;
+      const maxRadius =
+        variant === 'land'
+          ? (intensity > 1 ? 13 : 10.5) - i * 2.2
+          : variant === 'dash_start'
+            ? 12 - i * 2.4
+            : variant === 'dash_trail'
+              ? 9.5
+              : 8.2;
+      this.waterRipples.push({
+        kind: 'ring',
+        x: rx + (i === 1 ? -dir * 2 : 0),
+        y: puddle.y,
+        vx: 0,
+        vy: 0,
+        radius: 1.4 + i * 0.6,
+        maxRadius,
+        alpha: 0.92,
+        life,
+        maxLife: life,
+        color: pal.ripple,
+        highlightColor: pal.highlight,
+        puddleX: puddle.x,
+        puddleW: puddle.w,
+      });
+    }
+
+    const dropCount =
+      variant === 'land'
+        ? intensity > 1
+          ? 6
+          : 4
+        : variant === 'dash_start'
+          ? 5
+          : variant === 'dash_trail'
+            ? 2
+            : 2 + (Math.random() < 0.45 ? 1 : 0);
+
+    for (let i = 0; i < dropCount; i++) {
+      const side =
+        variant === 'land'
+          ? i % 2 === 0
+            ? -1
+            : 1
+          : i === 0
+            ? -dir
+            : Math.random() < 0.5
+              ? -dir
+              : dir;
+      const speedX =
+        variant === 'dash_trail'
+          ? 24 + Math.random() * 28
+          : 10 + Math.random() * 24;
+      const speedY =
+        variant === 'land' || variant === 'dash_start'
+          ? -28 - Math.random() * 26
+          : -18 - Math.random() * 18;
+      const life = 0.24 + Math.random() * 0.14;
+
+      this.waterRipples.push({
+        kind: 'droplet',
+        x: rx + (Math.random() - 0.5) * 3,
+        y: puddle.y - 0.5,
+        vx: side * speedX,
+        vy: speedY,
+        radius: 0.75,
+        maxRadius: 1,
+        alpha: 0.95,
+        life,
+        maxLife: life,
+        color: pal.surface,
+        highlightColor: pal.highlight,
+        puddleX: puddle.x,
+        puddleW: puddle.w,
+      });
+    }
+  }
+
+  private updateWaterRipples(dt: number) {
+    this.syncStagePuddles();
+
+    // Subtle ambient cavern drips into puddles
+    if (this.puddles.length > 0 && Math.random() < dt * 1.15) {
+      const puddle = this.puddles[Math.floor(Math.random() * this.puddles.length)];
+      const rx = puddle.x + 3 + Math.random() * Math.max(2, puddle.w - 6);
+      this.spawnWaterRipple(rx, puddle, 'drip', 1, 1);
+    }
+
+    for (let i = this.waterRipples.length - 1; i >= 0; i--) {
+      const r = this.waterRipples[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        this.waterRipples.splice(i, 1);
+        continue;
+      }
+
+      if (r.kind === 'ring') {
+        r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 6.8);
+        r.alpha = Math.pow(r.life / r.maxLife, 1.15);
+      } else {
+        r.vy += 185 * dt;
+        r.x += r.vx * dt;
+        r.y += r.vy * dt;
+        r.alpha = r.life / r.maxLife;
+        if (r.y > 239.2 && r.vy > 0) {
+          this.waterRipples.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  private renderWaterPuddles(ctx: CanvasRenderingContext2D) {
+    if (this.puddles.length === 0) return;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const t = this.globalTime;
+
+    for (let i = 0; i < this.puddles.length; i++) {
+      const p = this.puddles[i];
+      const pal = this.getWaterPalette(p.theme);
+      const x = Math.round(p.x);
+      const y = p.y;
+      const w = Math.round(p.w);
+
+      // Subtle recessed wet stone rim
+      ctx.globalAlpha = 0.88;
+      ctx.fillStyle = pal.deep;
+      ctx.fillRect(x, y - 0.5, w, 2);
+      ctx.fillRect(x + 1, y + 1.5, w - 2, 0.5);
+
+      // Main shallow reflective water sheet
+      ctx.globalAlpha = 0.78;
+      ctx.fillStyle = pal.mid;
+      ctx.fillRect(x + 1, y, w - 2, 1.5);
+
+      // Animated subtle water sheen & meniscus highlight
+      const shimmerShift = Math.round(Math.sin(t * 2.1 + i * 1.7) * 2) * 0.5;
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = pal.surface;
+      ctx.fillRect(x + 2, y, w - 4, 0.5);
+
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = pal.highlight;
+      ctx.fillRect(x + 4 + shimmerShift, y, Math.max(3, Math.round(w * 0.28)), 0.5);
+      ctx.fillRect(x + w - 10 - shimmerShift, y + 0.5, Math.max(2, Math.round(w * 0.16)), 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  private renderWaterRipples(ctx: CanvasRenderingContext2D) {
+    if (this.waterRipples.length === 0) return;
+
+    ctx.save();
+    for (const r of this.waterRipples) {
+      const a = clamp(r.alpha, 0, 1);
+      if (r.kind === 'ring') {
+        const maxSide = Math.max(1.2, Math.min(r.x - r.puddleX, r.puddleX + r.puddleW - r.x));
+        const rx = Math.min(r.radius, maxSide);
+        const ry = Math.max(0.55, rx * 0.22);
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.globalAlpha = a * 0.76;
+        ctx.strokeStyle = r.color;
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        ctx.ellipse(r.x, r.y + 0.55, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Crisp front highlight arc on expanding wave crest
+        ctx.globalAlpha = a * 0.9;
+        ctx.strokeStyle = r.highlightColor;
+        ctx.lineWidth = 0.55;
+        ctx.beginPath();
+        ctx.ellipse(r.x, r.y + 0.45, Math.max(0.8, rx * 0.85), Math.max(0.4, ry * 0.8), 0, Math.PI * 0.1, Math.PI * 0.9);
+        ctx.stroke();
+      } else {
+        ctx.imageSmoothingEnabled = false;
+        const dx = Math.round(r.x * 2) * 0.5;
+        const dy = Math.round(r.y * 2) * 0.5;
+        ctx.globalAlpha = a * 0.85;
+        ctx.fillStyle = r.color;
+        ctx.fillRect(dx, dy, 1, 1);
+        ctx.globalAlpha = a * 0.95;
+        ctx.fillStyle = r.highlightColor;
+        ctx.fillRect(dx, dy, 0.5, 0.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  private spawnGroundDust(
+    x: number,
+    footY: number,
+    moveDir: number,
+    variant: 'step' | 'turn' | 'dash_start' | 'dash_trail' | 'land',
+    intensity = 1
+  ) {
+    const puddle = this.findPuddleAt(x, footY);
+    if (puddle) {
+      this.spawnWaterRipple(x, puddle, variant, moveDir, intensity);
+      return;
+    }
+
+    if (this.particles.length > 260 && variant === 'step') return;
+    const shades = this.getGroundDustColors();
+    const dir = moveDir >= 0 ? 1 : -1;
+
+    if (variant === 'step') {
+      const count = 2 + (Math.random() < 0.45 ? 1 : 0);
+      for (let i = 0; i < count; i++) {
+        const life = 0.22 + Math.random() * 0.12;
+        this.particles.push({
+          x: x - dir * (1.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 2,
+          y: footY - 0.5 - Math.random() * 1.5,
+          vx: -dir * (14 + Math.random() * 24),
+          vy: -8 - Math.random() * 15,
+          size: 1.3 + Math.random() * 0.9,
+          color: shades[i % shades.length],
+          alpha: 0.62,
+          life,
+          maxLife: life,
+          gravity: 10,
+          kind: 'dust',
+        });
+      }
+      return;
+    }
+
+    if (variant === 'turn') {
+      for (let i = 0; i < 3; i++) {
+        const life = 0.24 + Math.random() * 0.12;
+        this.particles.push({
+          x: x - dir * (1 + Math.random() * 3),
+          y: footY - 0.5 - Math.random() * 2,
+          vx: -dir * (24 + Math.random() * 28),
+          vy: -9 - Math.random() * 16,
+          size: 1.5 + Math.random() * 1.1,
+          color: shades[(i + 1) % shades.length],
+          alpha: 0.72,
+          life,
+          maxLife: life,
+          gravity: 12,
+          kind: 'dust',
+        });
+      }
+      return;
+    }
+
+    if (variant === 'dash_start') {
+      for (let i = 0; i < 7; i++) {
+        const life = 0.25 + Math.random() * 0.16;
+        const speed = 28 + Math.random() * 62;
+        this.particles.push({
+          x: x - dir * (2 + Math.random() * 6),
+          y: footY - 0.5 - Math.random() * 3.5,
+          vx: -dir * speed,
+          vy: -7 - Math.random() * 22,
+          size: 1.7 + Math.random() * 1.4,
+          color: shades[i % shades.length],
+          alpha: 0.82,
+          life,
+          maxLife: life,
+          gravity: 12,
+          kind: 'dust',
+        });
+      }
+      return;
+    }
+
+    if (variant === 'dash_trail') {
+      const count = Math.random() < 0.55 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        const life = 0.19 + Math.random() * 0.12;
+        this.particles.push({
+          x: x - dir * (3 + Math.random() * 4),
+          y: footY - 0.5 - Math.random() * 2.5,
+          vx: -dir * (36 + Math.random() * 48),
+          vy: -5 - Math.random() * 14,
+          size: 1.5 + Math.random() * 1.0,
+          color: shades[(i + 1) % shades.length],
+          alpha: 0.72,
+          life,
+          maxLife: life,
+          gravity: 8,
+          kind: 'dust',
+        });
+      }
+      return;
+    }
+
+    // 'land'
+    const puffCount = intensity > 1 ? 7 : 4;
+    for (let i = 0; i < puffCount; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const life = 0.22 + Math.random() * 0.12;
+      this.particles.push({
+        x: x + side * (2 + Math.random() * 3),
+        y: footY - 1,
+        vx: side * (22 + Math.random() * 34),
+        vy: -8 - Math.random() * 16,
+        size: 1.5 + Math.random() * 0.9,
+        color: shades[(i + 1) % shades.length],
+        alpha: 0.72,
+        life,
+        maxLife: life,
+        gravity: 14,
+        kind: 'dust',
+      });
+    }
+  }
+
+  private spawnDashCollisionSparks(
+    x: number,
+    y: number,
+    wallNormalX: 1 | -1,
+    mode: 'impact' | 'scrape' = 'impact'
+  ) {
+    if (this.dashCollisionSparks.length > 140) return;
+
+    const theme = this.getActiveTheme();
+    const isImpact = mode === 'impact';
+    const baseAngle = wallNormalX > 0 ? 0 : Math.PI;
+    const sparkPalette =
+      theme === 'sanctuary'
+        ? ['#ffffff', '#fef08a', '#f59e0b', '#c4b5fd']
+        : theme === 'fungal'
+          ? ['#ffffff', '#fef08a', '#fb923c', '#5eead4']
+          : ['#ffffff', '#fef9c3', '#fde047', '#fb923c'];
+    const shockColor =
+      theme === 'sanctuary'
+        ? '#fde68a'
+        : theme === 'surface'
+          ? '#bae6fd'
+          : '#7dd3fc';
+
+    if (isImpact) {
+      // 1. White-hot incandescent wall-contact flash
+      this.dashCollisionSparks.push({
+        kind: 'flash',
+        x: x + wallNormalX * 1.5,
+        y,
+        vx: wallNormalX * 6,
+        vy: 0,
+        size: 13.5,
+        length: 0,
+        angle: 0,
+        spin: 0,
+        alpha: 1,
+        life: 0.12,
+        maxLife: 0.12,
+        gravity: 0,
+        bounce: 0,
+        color: '#fde047',
+        coreColor: '#ffffff',
+        wallNormalX,
+      });
+
+      // 2. Directional kinetic shock-arc bursting outward off the solid surface
+      this.dashCollisionSparks.push({
+        kind: 'shockring',
+        x: x + wallNormalX * 1,
+        y,
+        vx: wallNormalX * 16,
+        vy: 0,
+        size: 3.5,
+        length: 19,
+        angle: baseAngle,
+        spin: 0,
+        alpha: 0.96,
+        life: 0.17,
+        maxLife: 0.17,
+        gravity: 0,
+        bounce: 0,
+        color: shockColor,
+        coreColor: '#ffffff',
+        wallNormalX,
+      });
+    }
+
+    // 3. High-velocity ricocheting incandescent spark streaks fanning from wall & skidding vertically
+    const streakCount = isImpact ? 18 : 3;
+    for (let i = 0; i < streakCount; i++) {
+      const verticalSkid = isImpact && i >= streakCount - 4;
+      const ang = verticalSkid
+        ? (i % 2 === 0 ? -Math.PI / 2 : Math.PI / 2) + wallNormalX * (0.14 + Math.random() * 0.25)
+        : baseAngle + (Math.random() - 0.5) * (isImpact ? 2.15 : 1.75);
+      const speed = (isImpact ? 115 : 75) + Math.random() * (isImpact ? 165 : 95);
+      const life = (isImpact ? 0.18 : 0.12) + Math.random() * 0.2;
+      this.dashCollisionSparks.push({
+        kind: 'streak',
+        x: x + wallNormalX * (0.5 + Math.random() * 1.5),
+        y: y + (Math.random() - 0.5) * 10,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - (isImpact ? 18 : 8),
+        size: 1.15 + Math.random() * 0.9,
+        length: (isImpact ? 5.5 : 3.5) + Math.random() * 6.5,
+        angle: ang,
+        spin: 0,
+        alpha: 1,
+        life,
+        maxLife: life,
+        gravity: 225 + Math.random() * 75,
+        bounce: 0.45 + Math.random() * 0.22,
+        color: sparkPalette[i % sparkPalette.length],
+        coreColor: '#ffffff',
+        wallNormalX,
+      });
+    }
+
+    // 4. Floating glowing embers & molten sparks lingering in the air
+    const emberCount = isImpact ? 10 : 2;
+    for (let i = 0; i < emberCount; i++) {
+      const ang = baseAngle + (Math.random() - 0.5) * 2.4;
+      const speed = 34 + Math.random() * 78;
+      const life = 0.26 + Math.random() * 0.24;
+      this.dashCollisionSparks.push({
+        kind: 'ember',
+        x: x + wallNormalX * (1 + Math.random() * 2.5),
+        y: y + (Math.random() - 0.5) * 11,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - 22,
+        size: 1.1 + Math.random() * 1.1,
+        length: 0,
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 8,
+        alpha: 0.95,
+        life,
+        maxLife: life,
+        gravity: 85,
+        bounce: 0.35,
+        color: i % 3 === 0 ? '#fb923c' : i % 2 === 0 ? '#fde047' : '#bae6fd',
+        coreColor: '#ffffff',
+        wallNormalX,
+      });
+    }
+
+    // 5. Sharp chipped stone/mineral fragments knocked off the solid wall
+    if (isImpact) {
+      const chipShades = ['#334155', '#475569', '#64748b', '#94a3b8'];
+      for (let i = 0; i < 5; i++) {
+        const ang = baseAngle + (Math.random() - 0.5) * 1.8;
+        const speed = 62 + Math.random() * 88;
+        const life = 0.26 + Math.random() * 0.22;
+        this.dashCollisionSparks.push({
+          kind: 'chip',
+          x: x + wallNormalX * 1.5,
+          y: y + (Math.random() - 0.5) * 9,
+          vx: Math.cos(ang) * speed,
+          vy: Math.sin(ang) * speed - 36,
+          size: 1.3 + Math.random() * 1.4,
+          length: 0,
+          angle: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 18,
+          alpha: 0.96,
+          life,
+          maxLife: life,
+          gravity: 310,
+          bounce: 0.38,
+          color: chipShades[i % chipShades.length],
+          coreColor: '#cbd5e1',
+          wallNormalX,
+        });
+      }
+    }
+  }
+
+  private updateDashCollisionSparks(dt: number) {
+    if (this.dashCollisionSparks.length === 0) return;
+
+    const platforms = this.phase === 'TITLE_MENU' ? ARENA_PLATFORMS : this.getActivePlatforms();
+
+    for (let i = this.dashCollisionSparks.length - 1; i >= 0; i--) {
+      const sp = this.dashCollisionSparks[i];
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        this.dashCollisionSparks.splice(i, 1);
+        continue;
+      }
+
+      const lifeRatio = clamp(sp.life / sp.maxLife, 0, 1);
+
+      if (sp.kind === 'flash' || sp.kind === 'shockring') {
+        sp.x += sp.vx * dt;
+        sp.vx *= Math.max(0, 1 - dt * 8);
+        if (sp.kind === 'shockring') {
+          sp.size += (sp.length - sp.size) * Math.min(1, dt * 16);
+        }
+        sp.alpha = Math.pow(lifeRatio, 0.85);
+        continue;
+      }
+
+      const drag = sp.kind === 'ember' ? Math.max(0, 1 - dt * 3.6) : Math.max(0, 1 - dt * 1.65);
+      sp.vx *= drag;
+      sp.vy += sp.gravity * dt;
+
+      const prevX = sp.x;
+      const prevY = sp.y;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.angle += sp.spin * dt;
+
+      // Ricochet against arena walls & solid platforms for visceral physical spark bounce
+      if (sp.bounce > 0) {
+        if (sp.x <= 16.5 && sp.vx < 0) {
+          sp.x = 16.5;
+          sp.vx = -sp.vx * sp.bounce;
+        } else if (sp.x >= GAME_WIDTH - 16.5 && sp.vx > 0) {
+          sp.x = GAME_WIDTH - 16.5;
+          sp.vx = -sp.vx * sp.bounce;
+        }
+
+        for (const plat of platforms) {
+          if (
+            sp.vy > 0 &&
+            prevY <= plat.y + 1.5 &&
+            sp.y >= plat.y &&
+            sp.x >= plat.x &&
+            sp.x <= plat.x + plat.w
+          ) {
+            sp.y = plat.y - 0.5;
+            sp.vy = -Math.abs(sp.vy) * sp.bounce;
+            sp.vx *= 0.82;
+            break;
+          }
+          if (
+            plat.kind === 'solid' &&
+            sp.y > plat.y &&
+            sp.y < plat.y + plat.h
+          ) {
+            if (sp.vx > 0 && prevX <= plat.x && sp.x >= plat.x) {
+              sp.x = plat.x - 0.5;
+              sp.vx = -sp.vx * sp.bounce;
+              break;
+            }
+            if (sp.vx < 0 && prevX >= plat.x + plat.w && sp.x <= plat.x + plat.w) {
+              sp.x = plat.x + plat.w + 0.5;
+              sp.vx = -sp.vx * sp.bounce;
+              break;
+            }
+          }
+        }
+      }
+
+      sp.alpha = Math.pow(lifeRatio, sp.kind === 'streak' ? 0.78 : 1.05);
+    }
+  }
+
+  private renderDashCollisionSparks(ctx: CanvasRenderingContext2D) {
+    if (this.dashCollisionSparks.length === 0) return;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+
+    // 1. Stone/mineral debris chips first in normal blend mode
+    for (const sp of this.dashCollisionSparks) {
+      if (sp.kind !== 'chip') continue;
+      const a = clamp(sp.alpha, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate(sp.angle);
+      const s = sp.size;
+      ctx.fillStyle = sp.color;
+      ctx.strokeStyle = '#060810';
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.75, -s * 0.45);
+      ctx.lineTo(s * 0.8, -s * 0.25);
+      ctx.lineTo(s * 0.4, s * 0.7);
+      ctx.lineTo(-s * 0.6, s * 0.45);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Incandescent flashes, shock-arcs, high-speed streaks & glowing embers in additive blend mode
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const sp of this.dashCollisionSparks) {
+      if (sp.kind === 'chip') continue;
+      const a = clamp(sp.alpha, 0, 1);
+
+      if (sp.kind === 'flash') {
+        const progress = 1 - a;
+        const r = sp.size * (0.65 + progress * 0.7);
+        ctx.save();
+        ctx.translate(sp.x, sp.y);
+        ctx.scale(0.72, 1.35);
+        const grad = ctx.createRadialGradient(0, 0, 0.5, 0, 0, r);
+        grad.addColorStop(0, `rgba(255, 255, 255, ${(a * 0.98).toFixed(3)})`);
+        grad.addColorStop(0.32, `rgba(254, 240, 138, ${(a * 0.78).toFixed(3)})`);
+        grad.addColorStop(0.68, `rgba(251, 146, 60, ${(a * 0.34).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(251, 146, 60, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (sp.kind === 'shockring') {
+        const r = Math.max(2, sp.size);
+        const arcSpan = Math.PI * 0.62;
+        const startAng = sp.angle - arcSpan;
+        const endAng = sp.angle + arcSpan;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.globalAlpha = a * 0.58;
+        ctx.strokeStyle = sp.color;
+        ctx.lineWidth = 2.1;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r, startAng, endAng);
+        ctx.stroke();
+
+        ctx.globalAlpha = a * 0.92;
+        ctx.strokeStyle = sp.coreColor;
+        ctx.lineWidth = 0.95;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r * 0.95, startAng + 0.14, endAng - 0.14);
+        ctx.stroke();
+        ctx.restore();
+      } else if (sp.kind === 'streak') {
+        const speedMag = Math.hypot(sp.vx, sp.vy);
+        const ang = speedMag > 6 ? Math.atan2(sp.vy, sp.vx) : sp.angle;
+        const tailLen = Math.min(13.5, Math.max(3, sp.length * (0.45 + speedMag / 175) * (0.45 + a * 0.55)));
+        ctx.save();
+        ctx.translate(sp.x, sp.y);
+        ctx.rotate(ang);
+        ctx.lineCap = 'round';
+
+        // Outer incandescent halo tail
+        ctx.globalAlpha = a * 0.42;
+        ctx.strokeStyle = sp.color;
+        ctx.lineWidth = sp.size * 1.95;
+        ctx.beginPath();
+        ctx.moveTo(-tailLen, 0);
+        ctx.lineTo(1.5, 0);
+        ctx.stroke();
+
+        // Crisp glowing spark body
+        ctx.globalAlpha = a * 0.95;
+        ctx.strokeStyle = sp.color;
+        ctx.lineWidth = sp.size * 1.05;
+        ctx.beginPath();
+        ctx.moveTo(-tailLen * 0.85, 0);
+        ctx.lineTo(1.6, 0);
+        ctx.stroke();
+
+        // White-hot leading tip
+        ctx.globalAlpha = a;
+        ctx.strokeStyle = sp.coreColor;
+        ctx.lineWidth = Math.max(0.65, sp.size * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(-tailLen * 0.38, 0);
+        ctx.lineTo(1.8, 0);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // 'ember'
+        const flicker = 0.68 + 0.32 * Math.sin(this.globalTime * 36 + sp.angle);
+        ctx.save();
+        ctx.globalAlpha = a * 0.4 * flicker;
+        ctx.fillStyle = sp.color;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.size * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = a * 0.96 * flicker;
+        ctx.fillStyle = sp.coreColor;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, Math.max(0.55, sp.size * 0.65), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
   }
 
   public update(dt: number, input: InputState) {
     this.globalTime += dt;
     this.updateMotes(dt);
+    const activeTheme = this.phase === 'TITLE_MENU' ? 'abyss' : this.getActiveTheme();
+    this.updateWeatherParticles(dt, activeTheme);
+    this.updateAtmosphericDust(dt, activeTheme);
+    this.updateWaterRipples(dt);
     const upPressed = input.up && !this.prevUpHeld;
     this.prevUpHeld = input.up;
     if (this.storyCampfireCooldown > 0) {
@@ -1075,11 +2429,17 @@ export class HollowArenaEngine {
 
     if (this.phase === 'TITLE_MENU') {
       this.player.animTime += dt;
+      const calmDecay = Math.exp(-10 * dt);
+      this.camVelX *= calmDecay;
+      this.camVelY *= calmDecay;
       return;
     }
 
     if (this.phase === 'CAMPFIRE') {
       this.player.animTime += dt;
+      const calmDecay = Math.exp(-10 * dt);
+      this.camVelX *= calmDecay;
+      this.camVelY *= calmDecay;
       const cx = this.storyCampfirePos?.x ?? 240;
       const fy = this.storyCampfirePos?.y ?? 238;
       if (Math.random() < dt * 16) {
@@ -1101,6 +2461,9 @@ export class HollowArenaEngine {
     }
 
     if (this.phase !== 'PLAYING') {
+      const calmDecay = Math.exp(-10 * dt);
+      this.camVelX *= calmDecay;
+      this.camVelY *= calmDecay;
       if (this.phase === 'GAME_OVER' && this.damageFlashTimer > 0) {
         this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
       }
@@ -1116,15 +2479,56 @@ export class HollowArenaEngine {
       if (this.shakeTimer === 0) this.shakeMagnitude = 0;
     }
 
+    // Smooth parallax camera tracking around arena center
+    const targetCamX = clamp(
+      (this.player.x + this.player.w / 2 - GAME_WIDTH / 2) * 0.05,
+      -9.5,
+      9.5
+    );
+    const targetCamY = clamp(
+      (this.player.y + this.player.h / 2 - GAME_HEIGHT / 2) * 0.04,
+      -4.2,
+      4.2
+    );
+    const prevCamX = this.camX;
+    const prevCamY = this.camY;
+    const camLerp = 1 - Math.exp(-8.5 * dt);
+    this.camX += (targetCamX - this.camX) * camLerp;
+    this.camY += (targetCamY - this.camY) * camLerp;
+
+    const safeDt = Math.max(dt, 1 / 120);
+    const rawCamVx = (this.camX - prevCamX) / safeDt;
+    const rawCamVy = (this.camY - prevCamY) / safeDt;
+    const activePlayer = this.player;
+    const speedBoostX =
+      this.hitstopTimer > 0
+        ? 0
+        : activePlayer.dashTimer > 0
+          ? activePlayer.vx * 0.085
+          : Math.abs(activePlayer.vx) > 95
+            ? (activePlayer.vx - Math.sign(activePlayer.vx) * 95) * 0.06
+            : 0;
+    const speedBoostY =
+      this.hitstopTimer > 0
+        ? 0
+        : Math.abs(activePlayer.vy) > 155
+          ? (activePlayer.vy - Math.sign(activePlayer.vy) * 155) * 0.04
+          : 0;
+    const blurVelLerp = 1 - Math.exp(-13 * dt);
+    this.camVelX += (rawCamVx + speedBoostX - this.camVelX) * blurVelLerp;
+    this.camVelY += (rawCamVy + speedBoostY - this.camVelY) * blurVelLerp;
+
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       this.updateParticles(dt * 0.35);
+      this.updateDashCollisionSparks(dt * 0.35);
       return;
     }
 
     if (this.introTimer > 0) {
       this.updateIntro(dt);
       this.updateParticles(dt);
+      this.updateDashCollisionSparks(dt);
       if (this.bannerTimer > 0) {
         this.bannerTimer -= dt;
         if (this.bannerTimer <= 0) this.bannerText = null;
@@ -1225,6 +2629,7 @@ export class HollowArenaEngine {
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
     this.updateParticles(dt);
+    this.updateDashCollisionSparks(dt);
     this.updateContextualTips(dt);
     this.handleWaveProgression(dt);
 
@@ -1542,6 +2947,313 @@ export class HollowArenaEngine {
     }
   }
 
+  private updateWeatherParticles(dt: number, theme: ChapterThemeId) {
+    if (this.weatherTheme !== theme || this.weatherParticles.length === 0) {
+      this.initWeatherParticles(theme);
+    }
+
+    const minX = -PARALLAX_BLEED_X - 8;
+    const maxX = GAME_WIDTH + PARALLAX_BLEED_X + 8;
+    const spanX = maxX - minX;
+    const minY = 12;
+    const maxY = GAME_HEIGHT - 22;
+
+    const gustWave =
+      Math.sin(this.globalTime * 0.42) * 0.6 +
+      Math.sin(this.globalTime * 1.13 + 1.4) * 0.4;
+
+    const windX =
+      theme === 'surface'
+        ? -8 + gustWave * 14
+        : theme === 'sanctuary'
+          ? -3.5 + gustWave * 6.5
+          : theme === 'fungal'
+            ? gustWave * 4.2
+            : -2 + gustWave * 3.8;
+
+    for (const p of this.weatherParticles) {
+      p.phase += dt * p.swaySpeed;
+      const depthFactor = p.band === 'far' ? 0.62 : 1;
+      const swayX = Math.sin(p.phase) * p.swayAmp;
+      const swayY = p.kind === 'spore' ? Math.cos(p.phase * 1.2) * 2.1 : 0;
+
+      p.x += (p.vx + windX * depthFactor + swayX) * dt;
+      p.y += (p.vy + swayY) * dt;
+
+      if (p.x < minX) p.x += spanX;
+      else if (p.x > maxX) p.x -= spanX;
+
+      if (p.vy >= 0 && p.y > maxY) {
+        p.y = minY;
+        p.x = minX + Math.random() * spanX;
+      } else if (p.vy < 0 && p.y < minY) {
+        p.y = maxY;
+        p.x = minX + Math.random() * spanX;
+      }
+    }
+  }
+
+  private renderWeatherParticles(
+    ctx: CanvasRenderingContext2D,
+    band: 'far' | 'mid',
+    parallaxFactor = 0,
+    blurVx = 0,
+    blurVy = 0
+  ) {
+    ctx.save();
+    const parallaxSpeed = Math.hypot(blurVx, blurVy) * parallaxFactor;
+    const parallaxBlurIntensity = clamp((parallaxSpeed - 2.4) / 14, 0, 1);
+
+    for (const p of this.weatherParticles) {
+      if (p.band !== band) continue;
+      const shimmer = 0.78 + 0.22 * Math.sin(p.phase * 1.65);
+      const alpha = clamp(p.alpha * shimmer, 0.08, 0.92);
+      const px = Math.round(p.x * 2) * 0.5;
+      const py = Math.round(p.y * 2) * 0.5;
+
+      const relVx = p.vx - blurVx * parallaxFactor;
+      const relVy = p.vy - blurVy * parallaxFactor;
+      const relSpeed = Math.hypot(relVx, relVy);
+      const streakLen =
+        parallaxBlurIntensity > 0.04
+          ? clamp((relSpeed - 8) * 0.16 * (0.45 + 0.55 * parallaxBlurIntensity), 0, 4.6)
+          : 0;
+
+      if (streakLen > 0.65 && relSpeed > 0.001) {
+        const ux = relVx / relSpeed;
+        const uy = relVy / relSpeed;
+        const tailX = p.x - ux * streakLen;
+        const tailY = p.y - uy * streakLen;
+        const headX = p.x + ux * (streakLen * 0.35);
+        const headY = p.y + uy * (streakLen * 0.35);
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.lineCap = 'round';
+
+        if (p.glowColor) {
+          ctx.globalAlpha = alpha * 0.24;
+          ctx.strokeStyle = p.glowColor;
+          ctx.lineWidth = p.size + 1.1;
+          ctx.beginPath();
+          ctx.moveTo(tailX, tailY);
+          ctx.lineTo(headX, headY);
+          ctx.stroke();
+        }
+
+        ctx.globalAlpha = alpha * 0.42;
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(0.65, p.size * 0.9);
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.lineTo(headX, headY);
+        ctx.stroke();
+
+        ctx.globalAlpha = alpha * 0.82;
+        ctx.lineWidth = Math.max(0.5, p.size * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(p.x - ux * (streakLen * 0.35), p.y - uy * (streakLen * 0.35));
+        ctx.lineTo(headX, headY);
+        ctx.stroke();
+        continue;
+      }
+
+      ctx.imageSmoothingEnabled = false;
+
+      if (p.glowColor) {
+        const glowPad = p.size >= 1.5 ? 1 : 0.5;
+        ctx.globalAlpha = alpha * 0.3;
+        ctx.fillStyle = p.glowColor;
+        ctx.fillRect(px - glowPad, py - glowPad, p.size + glowPad * 2, p.size + glowPad * 2);
+      }
+
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+
+      if (p.kind === 'snow') {
+        if (p.size >= 1.5 && band === 'mid') {
+          ctx.fillRect(px, py, 1, 1);
+          ctx.globalAlpha = alpha * 0.58;
+          ctx.fillRect(px - 0.5, py, 0.5, 0.5);
+          ctx.fillRect(px + 1, py + 0.5, 0.5, 0.5);
+          ctx.fillRect(px + 0.5, py - 0.5, 0.5, 0.5);
+          ctx.fillRect(px, py + 1, 0.5, 0.5);
+        } else {
+          ctx.fillRect(px, py, p.size, p.size);
+        }
+      } else if (p.kind === 'petal') {
+        const tilt = Math.sin(p.phase) >= 0 ? 0.5 : -0.5;
+        ctx.fillRect(px, py, 1, 0.5);
+        ctx.fillRect(px + tilt, py + 0.5, 1, 0.5);
+      } else {
+        ctx.fillRect(px, py, p.size, p.size);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private updateAtmosphericDust(dt: number, theme: ChapterThemeId) {
+    if (this.atmosphericDustTheme !== theme || this.atmosphericDust.length === 0) {
+      this.initAtmosphericDust(theme);
+    }
+
+    const minX = -PARALLAX_BLEED_X - 10;
+    const maxX = GAME_WIDTH + PARALLAX_BLEED_X + 10;
+    const spanX = maxX - minX;
+    const minY = 14;
+    const maxY = GAME_HEIGHT - 22;
+    const spanY = maxY - minY;
+
+    const driftWave = Math.sin(this.globalTime * 0.28) * 1.2;
+
+    for (const d of this.atmosphericDust) {
+      d.phase += dt * d.swaySpeed;
+      const depthScale = d.depth === 'deep' ? 0.65 : 1;
+      const swayX = Math.sin(d.phase) * d.swayAmp;
+      const bobY = Math.cos(d.phase * (d.bobSpeed / Math.max(0.2, d.swaySpeed))) * d.bobAmp;
+
+      d.x += (d.vx + driftWave * depthScale + swayX) * dt;
+      d.y += (d.vy + bobY) * dt;
+
+      if (d.x < minX) d.x += spanX;
+      else if (d.x > maxX) d.x -= spanX;
+
+      if (d.y < minY) d.y += spanY;
+      else if (d.y > maxY) d.y -= spanY;
+    }
+  }
+
+  private renderAtmosphericDust(
+    ctx: CanvasRenderingContext2D,
+    depth: 'deep' | 'recess',
+    parallaxFactor: number,
+    blurVx: number,
+    blurVy: number,
+    shaftCenters: number[]
+  ) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+
+    const parallaxSpeed = Math.hypot(blurVx, blurVy) * parallaxFactor;
+    const blurInt = clamp((parallaxSpeed - 2.6) / 14, 0, 1);
+
+    for (const d of this.atmosphericDust) {
+      if (d.depth !== depth) continue;
+
+      const shimmer = 0.72 + 0.28 * Math.sin(this.globalTime * 1.35 + d.phase * 1.9);
+      let beamBoost = 0;
+      for (let i = 0; i < shaftCenters.length; i++) {
+        const dist = Math.abs(d.x - shaftCenters[i]);
+        if (dist < 46) {
+          beamBoost = Math.max(beamBoost, (1 - dist / 46) * (depth === 'recess' ? 0.36 : 0.2));
+        }
+      }
+
+      const alpha = clamp((d.alpha + beamBoost) * shimmer, 0.08, 0.78);
+      const streakDx = blurInt > 0.05 ? clamp(-blurVx * parallaxFactor * 0.11, -2.6, 2.6) * blurInt : 0;
+      const streakDy = blurInt > 0.05 ? clamp(-blurVy * parallaxFactor * 0.11, -1.6, 1.6) * blurInt : 0;
+
+      if (blurInt > 0.08 && Math.hypot(streakDx, streakDy) > 0.45) {
+        ctx.globalAlpha = alpha * 0.6;
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = Math.max(0.55, d.radius * 1.25);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(d.x - streakDx, d.y - streakDy);
+        ctx.lineTo(d.x + streakDx * 0.35, d.y + streakDy * 0.35);
+        ctx.stroke();
+        continue;
+      }
+
+      // Soft outer halo when catching cathedral light shafts or drifting across dark arches
+      if (beamBoost > 0.06 || d.radius >= 0.85) {
+        ctx.globalAlpha = alpha * (0.45 + beamBoost * 0.65);
+        ctx.fillStyle = d.haloColor;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.radius * (2.2 + beamBoost * 1.3), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = d.color;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private renderParallaxCanvasWithMotionBlur(
+    ctx: CanvasRenderingContext2D,
+    canvas: HTMLCanvasElement,
+    parallaxFactor: number,
+    blurVx: number,
+    blurVy: number,
+    isOpaque: boolean
+  ) {
+    const x = -PARALLAX_BLEED_X;
+    const y = -PARALLAX_BLEED_Y;
+    const w = GAME_WIDTH + PARALLAX_BLEED_X * 2;
+    const h = GAME_HEIGHT + PARALLAX_BLEED_Y * 2;
+
+    const layerSpeed = Math.hypot(blurVx, blurVy) * parallaxFactor;
+    const threshold = 2.6;
+
+    if (layerSpeed <= threshold) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(canvas, x, y, w, h);
+      return;
+    }
+
+    const intensity = clamp((layerSpeed - threshold) / 14.5, 0, 1);
+    const maxStreak = isOpaque ? 1.8 : 3.6;
+    const scale = clamp(layerSpeed * 0.16, 0, maxStreak) / Math.max(layerSpeed, 0.001);
+    const dx = -blurVx * parallaxFactor * scale;
+    const dy = -blurVy * parallaxFactor * scale;
+
+    ctx.save();
+    if (isOpaque) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(canvas, x, y, w, h);
+      ctx.imageSmoothingEnabled = true;
+      const taps = [
+        { t: -0.65, alpha: 0.14 * intensity },
+        { t: 0.45, alpha: 0.16 * intensity },
+        { t: 0.9, alpha: 0.11 * intensity },
+      ];
+      for (const tap of taps) {
+        ctx.globalAlpha = tap.alpha;
+        ctx.drawImage(canvas, x + dx * tap.t, y + dy * tap.t, w, h);
+      }
+    } else {
+      ctx.imageSmoothingEnabled = true;
+      const backTaps = [
+        { t: -0.95, alpha: 0.15 * intensity },
+        { t: -0.5, alpha: 0.24 * intensity },
+      ];
+      for (const tap of backTaps) {
+        ctx.globalAlpha = tap.alpha;
+        ctx.drawImage(canvas, x + dx * tap.t, y + dy * tap.t, w, h);
+      }
+
+      ctx.globalAlpha = 1 - 0.28 * intensity;
+      ctx.imageSmoothingEnabled = intensity > 0.35;
+      ctx.drawImage(canvas, x, y, w, h);
+
+      const frontTaps = [
+        { t: 0.35, alpha: 0.2 * intensity },
+        { t: 0.78, alpha: 0.13 * intensity },
+      ];
+      ctx.imageSmoothingEnabled = true;
+      for (const tap of frontTaps) {
+        ctx.globalAlpha = tap.alpha;
+        ctx.drawImage(canvas, x + dx * tap.t, y + dy * tap.t, w, h);
+      }
+    }
+    ctx.restore();
+  }
+
   private updatePlayer(dt: number, input: InputState) {
     const p = this.player;
     p.animTime += dt;
@@ -1553,10 +3265,12 @@ export class HollowArenaEngine {
     if (p.focusCooldown > 0) p.focusCooldown = Math.max(0, p.focusCooldown - dt);
     if (p.castTimer > 0) p.castTimer = Math.max(0, p.castTimer - dt);
     if (p.castCooldown > 0) p.castCooldown = Math.max(0, p.castCooldown - dt);
+    if (p.landSquashTimer > 0) p.landSquashTimer = Math.max(0, p.landSquashTimer - dt);
+    if (p.jumpSquashTimer > 0) p.jumpSquashTimer = Math.max(0, p.jumpSquashTimer - dt);
 
-    // Update dash afterimages
+    // Update dash afterimages (smooth Metroidvania decay curve)
     for (let i = p.afterimages.length - 1; i >= 0; i--) {
-      p.afterimages[i].alpha -= dt * 3.8;
+      p.afterimages[i].alpha -= dt * 3.05;
       if (p.afterimages[i].alpha <= 0) {
         p.afterimages.splice(i, 1);
       }
@@ -1578,9 +3292,13 @@ export class HollowArenaEngine {
     }
 
     // Facing direction (not locked during dash)
+    const prevFacing = p.facing;
     const moveAxis = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     if (p.dashTimer <= 0 && moveAxis !== 0) {
       p.facing = moveAxis > 0 ? 1 : -1;
+      if (p.onGround && prevFacing !== p.facing && Math.abs(p.vx) > 38) {
+        this.spawnGroundDust(p.x + p.w / 2, p.y + p.h, p.facing, 'turn');
+      }
     }
 
     // Focus Heal (hold Focus when grounded & >=33 soul & hp < maxHp)
@@ -1703,21 +3421,34 @@ export class HollowArenaEngine {
 
     // Mothwing Cloak Dash
     if (input.dashPressed && p.dashCooldown <= 0 && (p.onGround || p.canAirDash)) {
+      const wasGroundedDash = p.onGround || p.coyoteTimer > 0;
       p.dashTimer = 0.15;
       p.dashCooldown = this.runConfig.charm === 'dashmaster' ? 0.3 : 0.55;
       p.dashDir = p.facing;
-      p.dashTrailTimer = 0.018;
+      p.dashTrailTimer = 0.013;
+      p.dashWallHitThisDash = false;
       p.focusTimer = 0;
       if (!p.onGround) p.canAirDash = false;
       p.vy = 0;
       this.usedDashInRun = true;
       this.completeTipEarly('dash');
-      sound.playDash();
+      sound.playPlayerDash();
       haptics.playDash();
-      p.afterimages.push({ x: p.x, y: p.y, facing: p.facing, alpha: 0.92 });
+      p.afterimages.push({
+        x: p.x,
+        y: p.y,
+        facing: p.facing,
+        alpha: 0.96,
+        shadowKey: 'knight_dash_shadow_1',
+        trailKey: 'knight_dash_trail_1',
+        footAdjustY: p.onGround ? 2 : 0,
+      });
       const launchX = p.x + p.w / 2;
       const launchY = p.y + p.h / 2;
       this.spawnParticles(launchX, launchY, 6, '#4a5d82', 60, 15);
+      if (wasGroundedDash) {
+        this.spawnGroundDust(launchX, p.y + p.h, p.dashDir, 'dash_start');
+      }
       for (let k = 0; k < 10; k++) {
         this.particles.push({
           x: launchX - p.dashDir * (2 + Math.random() * 5),
@@ -1741,8 +3472,25 @@ export class HollowArenaEngine {
       p.dashTrailTimer -= dt;
       let spawned = 0;
       while (p.dashTrailTimer <= 0 && spawned < 4) {
-        p.dashTrailTimer += 0.018;
-        p.afterimages.push({ x: p.x, y: p.y, facing: p.facing, alpha: 0.88 });
+        p.dashTrailTimer += 0.013;
+        const dashProg = clamp(1 - p.dashTimer / 0.15, 0, 0.999);
+        const dashIdx = clamp(Math.floor(dashProg * 4), 0, 3);
+        const footAdj = p.onGround ? (dashIdx === 0 ? 2 : dashIdx === 3 ? 1 : 3) : 0;
+        p.afterimages.push({
+          x: p.x,
+          y: p.y,
+          facing: p.facing,
+          alpha: 0.92,
+          shadowKey: `knight_dash_shadow_${dashIdx + 1}`,
+          trailKey: `knight_dash_trail_${dashIdx + 1}`,
+          footAdjustY: footAdj,
+        });
+        if (p.afterimages.length > 14) {
+          p.afterimages.shift();
+        }
+        if (p.onGround) {
+          this.spawnGroundDust(p.x + p.w / 2, p.y + p.h, p.dashDir, 'dash_trail');
+        }
         spawned++;
       }
       if (Math.random() < 0.85) {
@@ -1760,9 +3508,13 @@ export class HollowArenaEngine {
         });
       }
     } else {
-      // Standard horizontal movement
-      const targetVx = moveAxis * 128;
-      const accel = p.onGround ? 1400 : 950;
+      // Standard horizontal movement (snappy walk start -> smooth ramp into full sprint run)
+      const targetVx = moveAxis * 136;
+      const acceleratingInMoveDir = moveAxis !== 0 && p.vx * moveAxis >= 0;
+      let accel = p.onGround ? 1400 : 950;
+      if (acceleratingInMoveDir && Math.abs(p.vx) >= 92) {
+        accel = p.onGround ? 210 : 320;
+      }
       if (p.vx < targetVx) {
         p.vx = Math.min(targetVx, p.vx + accel * dt);
       } else if (p.vx > targetVx) {
@@ -1775,6 +3527,8 @@ export class HollowArenaEngine {
         p.onGround = false;
         p.coyoteTimer = 0;
         p.jumpBufferTimer = 0;
+        p.jumpSquashTimer = 0.14;
+        p.landSquashTimer = 0;
         p.focusTimer = 0;
         sound.playJump();
         this.spawnParticles(p.x + p.w / 2, p.y + p.h, 5, '#8fa8cc', 40, 80);
@@ -1783,6 +3537,8 @@ export class HollowArenaEngine {
         p.canDoubleJump = false;
         p.doubleJumpTimer = 0.28;
         p.jumpBufferTimer = 0;
+        p.jumpSquashTimer = 0.14;
+        p.landSquashTimer = 0;
         p.focusTimer = 0;
         this.usedDoubleJumpInRun = true;
         this.completeTipEarly('double_jump');
@@ -1816,44 +3572,178 @@ export class HollowArenaEngine {
       p.vy = Math.min(340, p.vy + 760 * dt);
     }
 
-    // Move & Collide X
+    // Sub-stepped swept collision resolution (prevents tunneling during dashes/falls + ceiling corner forgiveness)
     const activePlatforms = this.getActivePlatforms();
     const activeHazards = this.getActiveHazards();
-    p.x += p.vx * dt;
-    for (const plat of activePlatforms) {
-      if (plat.kind !== 'solid') continue;
-      if (rectsOverlap(p, plat)) {
-        if (p.vx > 0) p.x = plat.x - p.w;
-        else if (p.vx < 0) p.x = plat.x + plat.w;
-        p.vx = 0;
-      }
-    }
+    const wasOnGround = p.onGround;
+    const preLandVy = p.vy;
+    const maxStepDisp = Math.max(Math.abs(p.vx * dt), Math.abs(p.vy * dt));
+    const subSteps = clamp(Math.ceil(maxStepDisp / 3.5), 1, 5);
+    const stepDt = dt / subSteps;
 
-    // Move & Collide Y
-    const prevBottom = p.y + p.h;
-    p.y += p.vy * dt;
     p.onGround = false;
-
-    for (const plat of activePlatforms) {
-      if (plat.kind === 'solid') {
+    let dashImpact: { x: number; y: number; normalX: 1 | -1 } | null = null;
+    for (let step = 0; step < subSteps; step++) {
+      // Move & Collide X
+      const preStepVx = p.vx;
+      p.x += p.vx * stepDt;
+      for (const plat of activePlatforms) {
+        if (plat.kind !== 'solid') continue;
         if (rectsOverlap(p, plat)) {
-          if (p.vy > 0) {
+          if (preStepVx > 0) {
+            p.x = plat.x - p.w;
+            if (p.dashTimer > 0 && !dashImpact) {
+              const overlapTop = Math.max(p.y, plat.y);
+              const overlapBottom = Math.min(p.y + p.h, plat.y + plat.h);
+              dashImpact = {
+                x: plat.x,
+                y: (overlapTop + overlapBottom) * 0.5,
+                normalX: -1,
+              };
+            }
+          } else if (preStepVx < 0) {
+            p.x = plat.x + plat.w;
+            if (p.dashTimer > 0 && !dashImpact) {
+              const overlapTop = Math.max(p.y, plat.y);
+              const overlapBottom = Math.min(p.y + p.h, plat.y + plat.h);
+              dashImpact = {
+                x: plat.x + plat.w,
+                y: (overlapTop + overlapBottom) * 0.5,
+                normalX: 1,
+              };
+            }
+          }
+          p.vx = 0;
+        }
+      }
+      // Hard arena walls safety clamp
+      if (p.x < 16) {
+        p.x = 16;
+        if (preStepVx < 0) {
+          if (p.dashTimer > 0 && !dashImpact) {
+            dashImpact = {
+              x: 16,
+              y: p.y + p.h * 0.5,
+              normalX: 1,
+            };
+          }
+          p.vx = 0;
+        }
+      } else if (p.x + p.w > GAME_WIDTH - 16) {
+        p.x = GAME_WIDTH - 16 - p.w;
+        if (preStepVx > 0) {
+          if (p.dashTimer > 0 && !dashImpact) {
+            dashImpact = {
+              x: GAME_WIDTH - 16,
+              y: p.y + p.h * 0.5,
+              normalX: -1,
+            };
+          }
+          p.vx = 0;
+        }
+      }
+
+      // Move & Collide Y
+      const prevBottom = p.y + p.h;
+      p.y += p.vy * stepDt;
+
+      for (const plat of activePlatforms) {
+        if (plat.kind === 'solid') {
+          if (rectsOverlap(p, plat)) {
+            if (p.vy > 0) {
+              p.y = plat.y - p.h;
+              p.vy = 0;
+              p.onGround = true;
+            } else if (p.vy < 0) {
+              // Ceiling corner forgiveness: nudge horizontally up to 3.5px around block corners
+              const overlapFromLeftEdge = p.x + p.w - plat.x;
+              const overlapFromRightEdge = plat.x + plat.w - p.x;
+              let cornerNudged = false;
+              if (overlapFromLeftEdge > 0 && overlapFromLeftEdge <= 3.5) {
+                const candidate: Rect = { ...p, x: plat.x - p.w - 0.1 };
+                if (
+                  candidate.x >= 16 &&
+                  !activePlatforms.some((other) => other.kind === 'solid' && rectsOverlap(candidate, other))
+                ) {
+                  p.x = candidate.x;
+                  cornerNudged = true;
+                }
+              } else if (overlapFromRightEdge > 0 && overlapFromRightEdge <= 3.5) {
+                const candidate: Rect = { ...p, x: plat.x + plat.w + 0.1 };
+                if (
+                  candidate.x + candidate.w <= GAME_WIDTH - 16 &&
+                  !activePlatforms.some((other) => other.kind === 'solid' && rectsOverlap(candidate, other))
+                ) {
+                  p.x = candidate.x;
+                  cornerNudged = true;
+                }
+              }
+              if (!cornerNudged) {
+                p.y = plat.y + plat.h;
+                p.vy = 0;
+              }
+            }
+          }
+        } else if (plat.kind === 'oneway') {
+          if (
+            p.vy >= 0 &&
+            prevBottom <= plat.y + 4.5 &&
+            p.y + p.h >= plat.y &&
+            p.x + p.w > plat.x + 0.5 &&
+            p.x < plat.x + plat.w - 0.5
+          ) {
             p.y = plat.y - p.h;
             p.vy = 0;
             p.onGround = true;
-          } else if (p.vy < 0) {
-            p.y = plat.y + plat.h;
-            p.vy = 0;
           }
-        }
-      } else if (plat.kind === 'oneway') {
-        if (p.vy >= 0 && prevBottom <= plat.y + 3 && rectsOverlap(p, plat)) {
-          p.y = plat.y - p.h;
-          p.vy = 0;
-          p.onGround = true;
         }
       }
     }
+
+    if (dashImpact && p.dashTimer > 0) {
+      if (!p.dashWallHitThisDash) {
+        p.dashWallHitThisDash = true;
+        this.spawnDashCollisionSparks(dashImpact.x, dashImpact.y, dashImpact.normalX, 'impact');
+        this.triggerShake(0.085, 1.85);
+        sound.playWallHit();
+      } else if (Math.random() < 0.72) {
+        this.spawnDashCollisionSparks(dashImpact.x, dashImpact.y, dashImpact.normalX, 'scrape');
+      }
+    }
+
+    // Smooth locomotion animation state updates (landing squash, gait cycle, torso lean)
+    if (!wasOnGround && p.onGround && preLandVy > 65) {
+      p.landSquashTimer = 0.14;
+      this.spawnGroundDust(p.x + p.w / 2, p.y + p.h, p.facing, 'land', preLandVy > 210 ? 2 : 1);
+    }
+
+    if (p.onGround && Math.abs(p.vx) > 16 && p.dashTimer <= 0) {
+      const prevStepPhase = Math.floor(p.walkCycle / Math.PI);
+      p.walkCycle += Math.abs(p.vx) * dt * 0.145;
+      const nextStepPhase = Math.floor(p.walkCycle / Math.PI);
+      if (nextStepPhase !== prevStepPhase) {
+        const travelDir = Math.abs(p.vx) > 8 ? Math.sign(p.vx) : p.facing;
+        this.spawnGroundDust(p.x + p.w / 2, p.y + p.h, travelDir, 'step');
+      }
+    } else if (!p.onGround) {
+      p.walkCycle = 0;
+    }
+
+    const desiredTilt =
+      p.dashTimer > 0
+        ? 0.2
+        : p.slashTimer > 0
+          ? p.slashDir === 'up'
+            ? -0.09
+            : p.slashDir === 'down'
+              ? 0.08
+              : 0.14
+          : p.castTimer > 0
+            ? -0.14
+            : p.onGround
+              ? clamp(Math.abs(p.vx) / 135, 0, 1) * 0.09
+              : clamp(p.vy / 340, -1, 1) * 0.06;
+    p.tiltAngle += (desiredTilt - p.tiltAngle) * Math.min(1, dt * 18);
 
     // Nail Attack
     if (input.attackPressed && p.slashCooldown <= 0 && p.dashTimer <= 0) {
@@ -1894,14 +3784,36 @@ export class HollowArenaEngine {
       this.checkSlashHits();
     }
 
-    // Spike hazard collision
+    // Fair inner hurtbox for spike hazard collision (avoids unfair ledge-edge & horn-tip hits)
+    const hurtbox = this.getPlayerHurtbox();
     for (const h of activeHazards) {
-      const spikeHitbox: Rect = { x: h.x + 2, y: h.y + 2, w: h.w - 4, h: h.h };
-      if (rectsOverlap(p, spikeHitbox)) {
+      const spikeHitbox: Rect = { x: h.x + 3, y: h.y + 3, w: Math.max(4, h.w - 6), h: Math.max(4, h.h - 4) };
+      if (rectsOverlap(hurtbox, spikeHitbox)) {
         this.damagePlayer(1, p.x + p.w / 2 < h.x + h.w / 2 ? -1 : 1, true);
         break;
       }
     }
+  }
+
+  private getPlayerHurtbox(): Rect {
+    const p = this.player;
+    return {
+      x: p.x + 2,
+      y: p.y + 3,
+      w: Math.max(4, p.w - 4),
+      h: Math.max(6, p.h - 4),
+    };
+  }
+
+  private getEnemyContactBox(e: Enemy): Rect {
+    const insetX = isBossKind(e.kind) ? 4 : 2;
+    const insetY = isBossKind(e.kind) ? 4 : 2;
+    return {
+      x: e.x + insetX,
+      y: e.y + insetY,
+      w: Math.max(4, e.w - insetX * 2),
+      h: Math.max(6, e.h - insetY * 1.5),
+    };
   }
 
   private getDownSlashRect(): Rect {
@@ -1933,7 +3845,7 @@ export class HollowArenaEngine {
     const downBox = this.getDownSlashRect();
     for (const h of this.getActiveHazards()) {
       if (p.y + p.h > h.y + 4) continue;
-      const spikeTop: Rect = { x: h.x, y: h.y - 4, w: h.w, h: 14 };
+      const spikeTop: Rect = { x: h.x - 1, y: h.y - 6, w: h.w + 2, h: 16 };
       if (rectsOverlap(downBox, spikeTop)) {
         return h;
       }
@@ -2307,7 +4219,7 @@ export class HollowArenaEngine {
     // Check Spike Pogo!
     if (p.slashDir === 'down' && !p.slashHitIds.has(-999)) {
       for (const h of activeHazards) {
-        const spikeTop: Rect = { x: h.x, y: h.y - 4, w: h.w, h: 14 };
+        const spikeTop: Rect = { x: h.x - 1, y: h.y - 6, w: h.w + 2, h: 16 };
         if (rectsOverlap(slashBox, spikeTop)) {
           p.slashHitIds.add(-999);
           p.vy = -255;
@@ -2533,13 +4445,31 @@ export class HollowArenaEngine {
 
     const cx = e.x + e.w / 2;
     const cy = e.y + e.h / 2;
+    const pcx = this.player.x + this.player.w / 2;
+    const pcy = this.player.y + this.player.h / 2;
+    const hitX =
+      sourceDir === 'right'
+        ? e.x + Math.min(4, e.w * 0.28)
+        : sourceDir === 'left'
+          ? e.x + e.w - Math.min(4, e.w * 0.28)
+          : sourceDir === 'down' || sourceDir === 'up'
+            ? clamp(pcx, e.x + 2, e.x + e.w - 2)
+            : cx;
+    const hitY =
+      sourceDir === 'down'
+        ? e.y + Math.min(4, e.h * 0.28)
+        : sourceDir === 'up'
+          ? e.y + e.h - Math.min(4, e.h * 0.28)
+          : sourceDir === 'right' || sourceDir === 'left'
+            ? clamp(pcy, e.y + 2, e.y + e.h - 2)
+            : cy;
+
     if (isBossCritPogo) {
-      this.spawnParticles(cx, e.y + 4, 14, '#ffffff', 145, 70);
-      this.spawnParticles(cx, e.y + 4, 10, '#7dd3fc', 125, 85);
+      this.spawnImpactBurst(cx, e.y + 4, 14, 7, 155, 'soul');
     } else {
-      this.spawnParticles(cx, cy, 8, '#ffffff', 110, 80);
-      this.spawnParticles(cx, cy, 6, '#ff8800', 95, 110);
+      this.spawnImpactBurst(cx, cy, 11, 6, 130, 'fiery');
     }
+    this.spawnEnemyAttackSparks(hitX, hitY, sourceDir, eIsBoss, isBossCritPogo);
 
     // Directional gray dust & stone/carapace debris on every enemy hit
     const hitNormalX =
@@ -2663,7 +4593,11 @@ export class HollowArenaEngine {
     p.focusTimer = 0;
     p.dashTimer = 0;
     p.vx = knockDir * 145;
-    p.vy = fromSpikes ? -230 : -180;
+    p.vy = fromSpikes ? -235 : -180;
+    if (fromSpikes) {
+      p.canAirDash = true;
+      p.canDoubleJump = true;
+    }
     this.hitstopTimer = 0.08;
     this.damageFlashTimer = this.damageFlashDuration;
     this.triggerShake(0.22, 3.2);
@@ -2863,8 +4797,12 @@ export class HollowArenaEngine {
         continue;
       }
 
-      // Contact damage (not while boss is staggered or enemy is materializing)
-      if ((e.spawnTimer ?? 0) <= 0.12 && e.bossState !== 'staggered' && rectsOverlap(p, e)) {
+      // Contact damage using fair inset player & enemy hurtboxes (not while boss is staggered or enemy is materializing)
+      if (
+        (e.spawnTimer ?? 0) <= 0.12 &&
+        e.bossState !== 'staggered' &&
+        rectsOverlap(this.getPlayerHurtbox(), this.getEnemyContactBox(e))
+      ) {
         this.damagePlayer(1, px < ex ? -1 : 1);
       }
     }
@@ -2936,7 +4874,14 @@ export class HollowArenaEngine {
             e.vy = 0;
           }
         }
-      } else if (plat.kind === 'oneway' && e.vy >= 0 && prevBottom <= plat.y + 3 && rectsOverlap(e, plat)) {
+      } else if (
+        plat.kind === 'oneway' &&
+        e.vy >= 0 &&
+        prevBottom <= plat.y + 5 &&
+        e.y + e.h >= plat.y &&
+        e.x + e.w > plat.x + 0.5 &&
+        e.x < plat.x + plat.w - 0.5
+      ) {
         e.y = plat.y - e.h;
         e.vy = 0;
         e.onGround = true;
@@ -3812,7 +5757,11 @@ export class HollowArenaEngine {
           }
         }
       } else if (!remove && proj.from === 'enemy') {
-        if (rectsOverlap(proj, p)) {
+        const projHitbox: Rect =
+          proj.kind === 'shockwave'
+            ? { x: proj.x + 2, y: proj.y + 3, w: Math.max(4, proj.w - 4), h: Math.max(6, proj.h - 3) }
+            : { x: proj.x + 1, y: proj.y + 1, w: Math.max(3, proj.w - 2), h: Math.max(3, proj.h - 2) };
+        if (rectsOverlap(projHitbox, this.getPlayerHurtbox())) {
           this.damagePlayer(proj.damage, proj.vx >= 0 ? 1 : -1);
           remove = true;
         }
@@ -3840,9 +5789,23 @@ export class HollowArenaEngine {
         this.particles.splice(i, 1);
         continue;
       }
+      if (pt.kind === 'dust') {
+        const drag = Math.max(0, 1 - dt * 4.2);
+        pt.vx *= drag;
+        pt.vy *= Math.max(0, 1 - dt * 1.4);
+      } else if (pt.kind === 'spark') {
+        pt.vx *= Math.max(0, 1 - dt * 2.4);
+      } else if (pt.kind === 'glint') {
+        const glintDrag = Math.max(0, 1 - dt * 4.5);
+        pt.vx *= glintDrag;
+        pt.vy *= glintDrag;
+      }
       pt.vy += (pt.gravity ?? 120) * dt;
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
+      if (pt.spin) {
+        pt.angle = (pt.angle ?? 0) + pt.spin * dt;
+      }
       pt.alpha = pt.life / pt.maxLife;
     }
   }
@@ -4123,23 +6086,66 @@ export class HollowArenaEngine {
     if (this.waveDelayTimer > 0) {
       const progress = clamp(1 - this.waveDelayTimer / this.waveDelayDuration, 0, 1);
 
-      // Phase 1: Expanding Cyan Soul wave across arena floor when clearing a wave
-      if (progress < 0.55) {
-        const waveT = clamp(progress / 0.55, 0, 1);
-        const rx = 18 + waveT * 230;
-        const ry = 4 + waveT * 22;
+      // Phase 1: Radiant floor Soul portal ring + vertical ascending beam curtain (matching image_e5d0f1ed.png!)
+      if (progress < 0.72) {
+        const waveT = clamp(progress / 0.72, 0, 1);
+        const fadeOut = waveT < 0.15 ? waveT / 0.15 : 1 - clamp((waveT - 0.35) / 0.65, 0, 1);
+        const cx = GAME_WIDTH / 2;
+        const cy = 238.5;
+        const rx = 28 + Math.sin(waveT * Math.PI * 0.7) * 26;
+        const ry = 4.5 + Math.sin(waveT * Math.PI * 0.7) * 3.5;
+
         ctx.save();
-        ctx.globalAlpha = (1 - waveT) * 0.65;
-        ctx.strokeStyle = waveT < 0.35 ? '#ffffff' : '#7dd3fc';
-        ctx.lineWidth = 1.6;
+        // Upward volumetric cyan-white beam curtain rising from the floor portal ring
+        const beamH = 68;
+        const beamGrad = ctx.createLinearGradient(0, cy - beamH, 0, cy + 4);
+        beamGrad.addColorStop(0, 'rgba(186, 230, 253, 0)');
+        beamGrad.addColorStop(0.55, `rgba(125, 211, 252, ${(0.22 * fadeOut).toFixed(3)})`);
+        beamGrad.addColorStop(1, `rgba(224, 242, 254, ${(0.45 * fadeOut).toFixed(3)})`);
+        ctx.fillStyle = beamGrad;
         ctx.beginPath();
-        ctx.ellipse(GAME_WIDTH / 2, 238, rx, ry, 0, 0, Math.PI * 2);
+        ctx.moveTo(cx - rx * 0.92, cy - beamH);
+        ctx.lineTo(cx + rx * 0.92, cy - beamH);
+        ctx.lineTo(cx + rx * 1.05, cy);
+        ctx.lineTo(cx - rx * 1.05, cy);
+        ctx.closePath();
+        ctx.fill();
+
+        // Soft floor radial bloom beneath portal ring
+        const floorGlow = ctx.createRadialGradient(cx, cy, 2, cx, cy, rx * 1.35);
+        floorGlow.addColorStop(0, `rgba(255, 255, 255, ${(0.55 * fadeOut).toFixed(3)})`);
+        floorGlow.addColorStop(0.45, `rgba(125, 211, 252, ${(0.34 * fadeOut).toFixed(3)})`);
+        floorGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = floorGlow;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx * 1.35, ry * 2.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Double luminous portal rings on the floor
+        ctx.globalAlpha = 0.85 * fadeOut;
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx * 1.02, ry * 1.04, 0, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Soft vertical Soul sweep rising across background
-        ctx.globalAlpha = (1 - waveT) * 0.14;
-        ctx.fillStyle = '#bae6fd';
-        ctx.fillRect(0, Math.round(238 - waveT * 210), GAME_WIDTH, 14);
+        ctx.globalAlpha = 0.98 * fadeOut;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx * 0.94, ry * 0.92, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Outer expanding shockwave ripple
+        if (waveT < 0.55) {
+          const expT = waveT / 0.55;
+          ctx.globalAlpha = (1 - expT) * 0.55;
+          ctx.strokeStyle = '#bae6fd';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, 28 + expT * 185, 4 + expT * 18, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
@@ -4148,8 +6154,8 @@ export class HollowArenaEngine {
         const telT = clamp((progress - 0.4) / 0.6, 0, 1);
         for (const s of this.upcomingWaveSpawns) {
           const dim = this.getEnemyPreviewSize(s.kind);
-          const cx = Math.round(s.x + dim.w / 2);
-          const cy = Math.round(s.y + dim.h / 2);
+          const cx = s.x + dim.w / 2;
+          const cy = s.y + dim.h / 2;
           const isBoss = isBossKind(s.kind);
           const baseRadius = isBoss ? 24 : 11;
           const outerR = baseRadius * (1.5 - 0.65 * telT);
@@ -4171,14 +6177,12 @@ export class HollowArenaEngine {
           ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
           ctx.fill();
 
-          // Outer swirling arc
           ctx.strokeStyle = isBoss ? '#ff6d00' : '#ffd166';
           ctx.lineWidth = isBoss ? 1.6 : 1.1;
           ctx.beginPath();
           ctx.arc(cx, cy, outerR, this.globalTime * 5.5, this.globalTime * 5.5 + Math.PI * 1.45);
           ctx.stroke();
 
-          // Counter-rotating inner vortex ring
           ctx.strokeStyle = isBoss ? '#ffd166' : '#fff3b0';
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -4191,14 +6195,15 @@ export class HollowArenaEngine {
           );
           ctx.stroke();
 
-          // Inward-pulling cardinal energy sparks
           const sparkDist = (1 - telT) * outerR + 2;
           ctx.fillStyle = isBoss ? '#fde68a' : '#ffffff';
           for (let k = 0; k < 4; k++) {
             const ang = this.globalTime * 3.5 + (k * Math.PI) / 2;
-            const sx = Math.round(cx + Math.cos(ang) * sparkDist);
-            const sy = Math.round(cy + Math.sin(ang) * sparkDist);
-            ctx.fillRect(sx - 1, sy - 1, 2, 2);
+            const sx = cx + Math.cos(ang) * sparkDist;
+            const sy = cy + Math.sin(ang) * sparkDist;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 1.1, 0, Math.PI * 2);
+            ctx.fill();
           }
 
           ctx.globalAlpha = 0.75 + telT * 0.25;
@@ -4220,114 +6225,570 @@ export class HollowArenaEngine {
       ctx.strokeStyle = isBossWave ? '#ff7b00' : '#bae6fd';
       ctx.lineWidth = 4;
       ctx.strokeRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-
-      const barW = Math.round(GAME_WIDTH * (0.25 + t * 0.75));
-      ctx.globalAlpha = (1 - t) * 0.45;
-      ctx.fillStyle = isBossWave ? '#ffd166' : '#e0f2fe';
-      ctx.fillRect(Math.round((GAME_WIDTH - barW) / 2), 36, barW, 1);
       ctx.restore();
     }
   }
 
-  public render(ctx: CanvasRenderingContext2D) {
-    const sprites = getSprites();
-    const bg = this.getActiveBackground();
+  private getMistPuffSprite(mistRgb: string): HTMLCanvasElement {
+    const cached = this.mistPuffCache.get(mistRgb);
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 80;
+    const mctx = canvas.getContext('2d')!;
+    mctx.save();
+    mctx.translate(80, 40);
+    mctx.scale(2, 1);
+    const g = mctx.createRadialGradient(0, 0, 2, 0, 0, 40);
+    g.addColorStop(0, `rgba(${mistRgb}, 0.9)`);
+    g.addColorStop(0.38, `rgba(${mistRgb}, 0.45)`);
+    g.addColorStop(0.72, `rgba(${mistRgb}, 0.14)`);
+    g.addColorStop(1, `rgba(${mistRgb}, 0)`);
+    mctx.fillStyle = g;
+    mctx.beginPath();
+    mctx.arc(0, 0, 40, 0, Math.PI * 2);
+    mctx.fill();
+    mctx.restore();
+
+    this.mistPuffCache.set(mistRgb, canvas);
+    return canvas;
+  }
+
+  private renderBackgroundMist(
+    ctx: CanvasRenderingContext2D,
+    mistRgb: string,
+    depthBand: 'far' | 'mid',
+    isTitle: boolean
+  ) {
+    const puff = this.getMistPuffSprite(mistRgb);
+    const t = this.globalTime;
+    const minX = -PARALLAX_BLEED_X - 130;
+    const spanW = GAME_WIDTH + PARALLAX_BLEED_X * 2 + 260;
 
     ctx.save();
-    if (this.shakeTimer > 0) {
-      const sx = Math.round((Math.random() - 0.5) * 2 * this.shakeMagnitude);
-      const sy = Math.round((Math.random() - 0.5) * 2 * this.shakeMagnitude);
-      ctx.translate(sx, sy);
+    if (depthBand === 'far') {
+      // Soft atmospheric depth veil separating distant walls from midground arches
+      const veil = ctx.createLinearGradient(0, 26, 0, GAME_HEIGHT + PARALLAX_BLEED_Y);
+      veil.addColorStop(0, `rgba(${mistRgb}, 0.02)`);
+      veil.addColorStop(0.42, `rgba(${mistRgb}, ${isTitle ? 0.07 : 0.085})`);
+      veil.addColorStop(0.82, `rgba(${mistRgb}, ${isTitle ? 0.11 : 0.13})`);
+      veil.addColorStop(1, `rgba(${mistRgb}, 0.05)`);
+      ctx.fillStyle = veil;
+      ctx.fillRect(
+        -PARALLAX_BLEED_X,
+        -PARALLAX_BLEED_Y,
+        GAME_WIDTH + PARALLAX_BLEED_X * 2,
+        GAME_HEIGHT + PARALLAX_BLEED_Y * 2
+      );
+
+      const farLayers = [
+        { y: 92, w: 220, h: 56, speed: 5.2, phase: 0, alpha: 0.095 },
+        { y: 128, w: 250, h: 64, speed: 6.4, phase: 135, alpha: 0.11 },
+        { y: 162, w: 210, h: 54, speed: 4.6, phase: 270, alpha: 0.105 },
+        { y: 194, w: 260, h: 66, speed: 7.1, phase: 405, alpha: 0.125 },
+        { y: 216, w: 230, h: 58, speed: 5.8, phase: 540, alpha: 0.12 },
+        { y: 146, w: 190, h: 48, speed: 8.0, phase: 675, alpha: 0.085 },
+      ];
+
+      for (let i = 0; i < farLayers.length; i++) {
+        const cfg = farLayers[i];
+        const x = minX + ((t * cfg.speed + cfg.phase) % spanW);
+        const bobY = cfg.y + Math.sin(t * (0.28 + i * 0.05) + i * 1.7) * 5.5;
+        const pulse = 0.88 + 0.12 * Math.sin(t * 0.42 + i * 2.1);
+        ctx.globalAlpha = cfg.alpha * (isTitle ? 0.92 : 1) * pulse;
+        ctx.drawImage(puff, x - cfg.w / 2, bobY - cfg.h / 2, cfg.w, cfg.h);
+      }
+    } else {
+      // Mid-depth counter-drifting wisps flowing behind platforms & in front of distant arches
+      const midLayers = [
+        { y: 112, w: 185, h: 38, speed: 8.8, phase: 70, alpha: 0.068 },
+        { y: 150, w: 215, h: 44, speed: 10.6, phase: 220, alpha: 0.082 },
+        { y: 184, w: 235, h: 48, speed: 9.4, phase: 390, alpha: 0.09 },
+        { y: 212, w: 205, h: 42, speed: 11.8, phase: 530, alpha: 0.095 },
+        { y: 132, w: 170, h: 34, speed: 7.9, phase: 660, alpha: 0.065 },
+      ];
+
+      for (let i = 0; i < midLayers.length; i++) {
+        const cfg = midLayers[i];
+        const raw = (cfg.phase - t * cfg.speed) % spanW;
+        const wrapped = raw < 0 ? raw + spanW : raw;
+        const x = minX + wrapped;
+        const bobY = cfg.y + Math.cos(t * (0.34 + i * 0.06) + i * 1.9) * 4.5;
+        const pulse = 0.86 + 0.14 * Math.sin(t * 0.55 + i * 1.4);
+        ctx.globalAlpha = cfg.alpha * (isTitle ? 0.88 : 1) * pulse;
+        ctx.drawImage(puff, x - cfg.w / 2, bobY - cfg.h / 2, cfg.w, cfg.h);
+      }
+    }
+    ctx.restore();
+  }
+
+  private renderGroundMist(ctx: CanvasRenderingContext2D, mistRgb: string) {
+    ctx.save();
+    // Base low horizon mist gradient hugging the stone floor
+    const baseMist = ctx.createLinearGradient(0, 185, 0, 260);
+    baseMist.addColorStop(0, `rgba(${mistRgb}, 0)`);
+    baseMist.addColorStop(0.45, `rgba(${mistRgb}, 0.14)`);
+    baseMist.addColorStop(0.82, `rgba(${mistRgb}, 0.24)`);
+    baseMist.addColorStop(1, `rgba(${mistRgb}, 0.08)`);
+    ctx.fillStyle = baseMist;
+    ctx.fillRect(16, 185, GAME_WIDTH - 32, 75);
+
+    // Drifting billowing fog plumes across the lower floor
+    for (let i = 0; i < 6; i++) {
+      const drift = ((this.globalTime * (7 + i * 1.4) + i * 95) % (GAME_WIDTH + 140)) - 70;
+      const py = 224 + Math.sin(this.globalTime * 0.8 + i) * 5;
+      const rx = 74 + (i % 3) * 20;
+      const ry = 20 + (i % 2) * 6;
+      const g = ctx.createRadialGradient(drift, py, 2, drift, py, rx);
+      g.addColorStop(0, `rgba(${mistRgb}, 0.16)`);
+      g.addColorStop(0.6, `rgba(${mistRgb}, 0.06)`);
+      g.addColorStop(1, `rgba(${mistRgb}, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(drift, py, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private renderOrganicAbyssLighting(
+    ctx: CanvasRenderingContext2D,
+    theme: ChapterThemeId,
+    atm: ThemeAtmosphere,
+    isTitle: boolean
+  ) {
+    const t = this.globalTime;
+    const primaryRgb =
+      theme === 'abyss'
+        ? '42, 168, 232'
+        : theme === 'fungal'
+          ? '52, 211, 153'
+          : theme === 'sanctuary'
+            ? '192, 132, 252'
+            : '253, 224, 71';
+    const secondaryRgb =
+      theme === 'abyss'
+        ? '79, 118, 228'
+        : theme === 'fungal'
+          ? atm.lanternHaloRgb
+          : theme === 'sanctuary'
+            ? '244, 114, 182'
+            : atm.shaftSecondaryRgb;
+
+    const nodes = [
+      { cx: 88, cy: 138, rx: 112, ry: 74, freq: 0.42, phase: 0.2, dx: 9, dy: 6, rgb: primaryRgb, alpha: 0.14 },
+      { cx: 242, cy: 108, rx: 138, ry: 88, freq: 0.34, phase: 1.85, dx: 12, dy: 7, rgb: secondaryRgb, alpha: 0.13 },
+      { cx: 392, cy: 144, rx: 108, ry: 72, freq: 0.48, phase: 3.4, dx: 8, dy: 5, rgb: primaryRgb, alpha: 0.14 },
+      { cx: 240, cy: 204, rx: 170, ry: 52, freq: 0.56, phase: 4.9, dx: 10, dy: 4, rgb: atm.lanternHaloRgb, alpha: 0.1 },
+    ];
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalCompositeOperation = 'screen';
+    const titleFactor = isTitle ? 0.88 : 1;
+
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const wave = 0.5 + 0.5 * Math.sin(t * n.freq + n.phase);
+      const secondaryWave = 0.5 + 0.5 * Math.cos(t * (n.freq * 0.67) + i * 1.3);
+      const pulseScale = 0.88 + wave * 0.26;
+      const alpha = n.alpha * (0.55 + wave * 0.6) * titleFactor;
+      const x = n.cx + Math.sin(t * 0.23 + n.phase) * n.dx;
+      const y = n.cy + Math.cos(t * 0.19 + n.phase) * n.dy;
+      const r = Math.max(n.rx, n.ry) * pulseScale;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(n.rx / Math.max(n.rx, n.ry), n.ry / Math.max(n.rx, n.ry));
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, r);
+      grad.addColorStop(0, `rgba(${n.rgb}, ${(alpha * (0.9 + secondaryWave * 0.2)).toFixed(3)})`);
+      grad.addColorStop(0.48, `rgba(${n.rgb}, ${(alpha * 0.44).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${n.rgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
 
-    // 1. Pre-rendered gothic cavern background
-    ctx.drawImage(bg, 0, 0);
+    ctx.restore();
+  }
 
-    // 2. Subtle Cathedral Light Shafts & Flickering Lumafly lantern glow halos (tinted per chapter theme)
-    const atm = getThemeAtmosphere(this.getActiveTheme());
-    const shaftCenters = [88, 240, 392];
-    for (let i = 0; i < shaftCenters.length; i++) {
-      const cx = shaftCenters[i];
-      const beamAlpha = 0.025 + Math.sin(this.globalTime * 0.9 + i * 1.4) * 0.012;
-      ctx.fillStyle = `rgba(${atm.shaftRgb}, ${beamAlpha.toFixed(3)})`;
+  public render(ctx: CanvasRenderingContext2D) {
+    const isTitle = this.phase === 'TITLE_MENU';
+    const sprites = getSprites();
+    const activeTheme = isTitle ? 'abyss' : this.getActiveTheme();
+    const atm = getThemeAtmosphere(activeTheme);
+    const titleLayers = isTitle ? getTitleMenuLayers() : null;
+    const stageBackdrop = isTitle ? null : getParallaxBackdrop(activeTheme);
+    const fgStage = isTitle ? titleLayers!.foreground : this.getActiveBackground();
+
+    ctx.save();
+    ctx.scale(RENDER_SCALE, RENDER_SCALE);
+    ctx.imageSmoothingEnabled = false;
+
+    const zoom = isTitle
+      ? 1.045 + Math.sin(this.globalTime * 0.24) * 0.012
+      : 1.06;
+    const camX = isTitle
+      ? -Math.sin(this.globalTime * 0.31) * 6.5
+      : this.camX;
+    const camY = isTitle
+      ? -Math.cos(this.globalTime * 0.22) * 2.8
+      : this.camY;
+    const sx = !isTitle && this.shakeTimer > 0
+      ? (Math.random() - 0.5) * 2 * Math.min(3.2, this.shakeMagnitude)
+      : 0;
+    const sy = !isTitle && this.shakeTimer > 0
+      ? (Math.random() - 0.5) * 2 * Math.min(2.8, this.shakeMagnitude)
+      : 0;
+    const blurVx = isTitle ? 0 : this.camVelX;
+    const blurVy = isTitle ? 0 : this.camVelY;
+
+    const drawWithParallax = (factor: number, fn: () => void) => {
+      ctx.save();
+      ctx.translate(
+        GAME_WIDTH / 2 - camX * factor * zoom + sx * factor,
+        GAME_HEIGHT / 2 - camY * factor * zoom + sy * factor
+      );
+      ctx.scale(zoom, zoom);
+      ctx.translate(-GAME_WIDTH / 2, -GAME_HEIGHT / 2);
+      fn();
+      ctx.restore();
+    };
+
+    // 1. Far Distant Backdrop Layer (moves slowest: 0.18x of gameplay plane, subtle blur at peak speed)
+    const farCanvas = isTitle ? titleLayers!.far : stageBackdrop!.far;
+    drawWithParallax(0.18, () => {
+      this.renderParallaxCanvasWithMotionBlur(ctx, farCanvas, 0.18, blurVx, blurVy, true);
+    });
+
+    // 1.15. Deep Background Atmospheric Dust (0.21x depth: drifting across far masonry for depth separation)
+    const shaftCenters = isTitle || activeTheme === 'abyss' ? [92, 240, 388] : [88, 240, 392];
+    drawWithParallax(0.21, () => {
+      this.renderAtmosphericDust(ctx, 'deep', 0.21, blurVx, blurVy, shaftCenters);
+    });
+
+    // 1.3. Slow Organic Pulsing Abyssal Lighting Layer (0.23x depth: breathing bioluminescent cavern aura)
+    drawWithParallax(0.23, () => {
+      this.renderOrganicAbyssLighting(ctx, activeTheme, atm, isTitle);
+    });
+
+    // 1.5. Deep Drifting Background Mist Veil (0.26x depth)
+    drawWithParallax(0.26, () => {
+      ctx.imageSmoothingEnabled = true;
+      this.renderBackgroundMist(ctx, atm.mistRgb, 'far', isTitle);
+    });
+
+    // 1.8. Distant Chapter Weather Particles (0.28x depth: far snow/dust/spores with parallax streaks)
+    drawWithParallax(0.28, () => {
+      this.renderWeatherParticles(ctx, 'far', 0.28, blurVx, blurVy);
+    });
+
+    // 2. Volumetric Cathedral Light Shafts & Twinkling Starlight Dust (0.34x depth)
+    drawWithParallax(0.34, () => {
+      const shaftBlurDx = clamp(-blurVx * 0.34 * 0.11, -3.2, 3.2);
+      const shaftBlurIntensity = clamp((Math.abs(blurVx) * 0.34 - 2.4) / 11, 0, 1);
+      for (let i = 0; i < shaftCenters.length; i++) {
+        const sway = isTitle ? Math.sin(this.globalTime * 0.45 + i * 1.1) * 2.5 : 0;
+        const cx = shaftCenters[i] + sway;
+        const pulse = 1 + Math.sin(this.globalTime * 0.85 + i * 1.5) * 0.14;
+        const beamTopW = isTitle ? (i === 1 ? 26 : 19) : i === 1 ? 22 : 17;
+        const beamBotW = isTitle ? (i === 1 ? 58 : 44) : i === 1 ? 74 : 42;
+        const beamAlphaScale = isTitle ? 1.28 : activeTheme === 'abyss' ? 1.18 : 1;
+
+        if (shaftBlurIntensity > 0.05) {
+          const smearGrad = ctx.createLinearGradient(0, 14, 0, 240);
+          smearGrad.addColorStop(0, `rgba(${atm.shaftRgb}, ${(0.11 * shaftBlurIntensity * beamAlphaScale).toFixed(3)})`);
+          smearGrad.addColorStop(1, `rgba(${atm.shaftSecondaryRgb}, 0)`);
+          ctx.fillStyle = smearGrad;
+          ctx.beginPath();
+          ctx.moveTo(cx + shaftBlurDx - beamTopW * 1.1, 14);
+          ctx.lineTo(cx + shaftBlurDx + beamTopW * 1.1, 14);
+          ctx.lineTo(cx + shaftBlurDx + beamBotW * 1.08, 240);
+          ctx.lineTo(cx + shaftBlurDx - beamBotW * 1.08, 240);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        const beamGrad = ctx.createLinearGradient(0, 14, 0, 240);
+        beamGrad.addColorStop(0, `rgba(${atm.shaftRgb}, ${(0.24 * pulse * beamAlphaScale).toFixed(3)})`);
+        beamGrad.addColorStop(0.45, `rgba(${atm.shaftSecondaryRgb}, ${(0.12 * pulse * beamAlphaScale).toFixed(3)})`);
+        beamGrad.addColorStop(1, `rgba(${atm.shaftSecondaryRgb}, 0)`);
+
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(cx - beamTopW, 14);
+        ctx.lineTo(cx + beamTopW, 14);
+        ctx.lineTo(cx + beamBotW, 240);
+        ctx.lineTo(cx - beamBotW, 240);
+        ctx.closePath();
+        ctx.fill();
+
+        const coreGrad = ctx.createLinearGradient(0, 14, 0, 225);
+        coreGrad.addColorStop(0, `rgba(${atm.shaftRgb}, ${(0.18 * pulse * beamAlphaScale).toFixed(3)})`);
+        coreGrad.addColorStop(0.6, `rgba(${atm.shaftRgb}, ${(0.06 * pulse * beamAlphaScale).toFixed(3)})`);
+        coreGrad.addColorStop(1, `rgba(${atm.shaftRgb}, 0)`);
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.moveTo(cx - beamTopW * 0.46, 14);
+        ctx.lineTo(cx + beamTopW * 0.46, 14);
+        ctx.lineTo(cx + beamBotW * 0.44, 225);
+        ctx.lineTo(cx - beamBotW * 0.44, 225);
+        ctx.closePath();
+        ctx.fill();
+
+        if (!isTitle && activeTheme === 'abyss' && i === 1) {
+          for (const skew of [-34, -14, 14, 34]) {
+            const subGrad = ctx.createLinearGradient(cx, 16, cx + skew * 1.4, 190);
+            subGrad.addColorStop(0, `rgba(${atm.shaftRgb}, ${(0.11 * pulse).toFixed(3)})`);
+            subGrad.addColorStop(1, `rgba(${atm.shaftRgb}, 0)`);
+            ctx.fillStyle = subGrad;
+            ctx.beginPath();
+            ctx.moveTo(cx - 5, 16);
+            ctx.lineTo(cx + 5, 16);
+            ctx.lineTo(cx + skew * 1.45 + 10, 195);
+            ctx.lineTo(cx + skew * 1.45 - 10, 195);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+
+        if (isTitle || activeTheme === 'abyss') {
+          const sparkleCount = isTitle ? 16 : 12;
+          for (let s = 0; s < sparkleCount; s++) {
+            const seed = i * 37.3 + s * 13.7;
+            const speed = 2.6 + ((s * 7) % 5) * 0.75;
+            const yNorm = (((seed * 19.3) % 208) + this.globalTime * speed) % 208;
+            const py = 20 + yNorm;
+            const tBeam = (py - 14) / 226;
+            const halfW = (beamTopW + (beamBotW - beamTopW) * tBeam) * 0.88;
+            const lane = Math.sin(seed * 2.13) * 0.86 + Math.sin(this.globalTime * 0.65 + seed) * 0.08;
+            const px = cx + lane * halfW;
+            const twinkle = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(this.globalTime * (2.2 + (s % 4) * 0.65) + seed * 1.9));
+            const rad = (0.45 + ((s * 3) % 5) * 0.14) * (0.75 + twinkle * 0.35);
+
+            ctx.save();
+            ctx.globalAlpha = twinkle * (isTitle ? 0.78 : 0.7) * (1 - tBeam * 0.28);
+            ctx.fillStyle = s % 3 === 0 ? '#bae6fd' : '#ffffff';
+            ctx.beginPath();
+            ctx.arc(px, py, rad, 0, Math.PI * 2);
+            ctx.fill();
+            if (s % 4 === 0) {
+              ctx.globalAlpha *= 0.35;
+              ctx.beginPath();
+              ctx.arc(px, py, rad * 2.2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+        }
+      }
+    });
+
+    // 2.6. Mid-Background Atmospheric Dust (0.40x depth: illuminated specks suspended behind midground pillars)
+    drawWithParallax(0.4, () => {
+      this.renderAtmosphericDust(ctx, 'recess', 0.4, blurVx, blurVy, shaftCenters);
+    });
+
+    // 3. Midground Architecture Layer (columns, arches, stalactites, distant ash: 0.48x depth with directional motion blur)
+    const midCanvas = isTitle ? titleLayers!.mid : stageBackdrop!.mid;
+    drawWithParallax(0.48, () => {
+      this.renderParallaxCanvasWithMotionBlur(ctx, midCanvas, 0.48, blurVx, blurVy, false);
+      ctx.imageSmoothingEnabled = true;
+
+      if (isTitle) {
+        for (let i = 0; i < LANTERN_POSITIONS.length; i++) {
+          const l = LANTERN_POSITIONS[i];
+          if (l.y < 120) continue;
+          const pulse = 1 + Math.sin(this.globalTime * 3.8 + i * 1.7) * 0.14;
+          const r = 34 * pulse;
+          const halo = ctx.createRadialGradient(l.x + 0.5, l.y - 1, 1.5, l.x + 0.5, l.y - 1, r);
+          halo.addColorStop(0, `rgba(${atm.lanternHaloRgb}, 0.6)`);
+          halo.addColorStop(0.32, `rgba(${atm.lanternHaloRgb}, 0.24)`);
+          halo.addColorStop(1, `rgba(${atm.lanternHaloRgb}, 0)`);
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(l.x + 0.5, l.y - 1, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      const midSpeed = Math.hypot(blurVx, blurVy) * 0.48;
+      const midBlurInt = clamp((midSpeed - 2.6) / 14, 0, 1);
+      const ashDx = midBlurInt > 0.04 ? clamp(-blurVx * 0.48 * 0.14, -3.2, 3.2) * midBlurInt : 0;
+      const ashDy = midBlurInt > 0.04 ? clamp(-blurVy * 0.48 * 0.14, -2.0, 2.0) * midBlurInt : 0;
+
+      for (const m of this.motes) {
+        if (m.kind !== 'depth_ash') continue;
+        const shimmer = Math.sin(m.phase * 1.7);
+        const alpha = clamp(m.baseAlpha + shimmer * 0.08, 0.1, 0.45);
+        if (midBlurInt > 0.08 && Math.hypot(ashDx, ashDy) > 0.5) {
+          ctx.globalAlpha = alpha * 0.65;
+          ctx.strokeStyle = m.color;
+          ctx.lineWidth = Math.max(0.65, m.size * 0.9);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(m.x - ashDx, m.y - ashDy);
+          ctx.lineTo(m.x + ashDx * 0.45, m.y + ashDy * 0.45);
+          ctx.stroke();
+        } else {
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = m.color;
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, m.size * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    });
+
+    // 3.3. Midground Chapter Weather Particles (0.54x depth: snow, dust, spores, petals with parallax streaks)
+    drawWithParallax(0.54, () => {
+      this.renderWeatherParticles(ctx, 'mid', 0.54, blurVx, blurVy);
+    });
+
+    // 3.5. Mid-depth Drifting Background Mist Wisps (0.58x depth, behind foreground stage)
+    drawWithParallax(0.58, () => {
+      this.renderBackgroundMist(ctx, atm.mistRgb, 'mid', isTitle);
+    });
+
+    // 4. Primary Gameplay Plane (1.0x speed: crisp pixel-art foreground stage, braziers, player, enemies)
+    ctx.save();
+    ctx.translate(
+      GAME_WIDTH / 2 - camX * zoom + sx,
+      GAME_HEIGHT / 2 - camY * zoom + sy
+    );
+    ctx.scale(zoom, zoom);
+    ctx.translate(-GAME_WIDTH / 2, -GAME_HEIGHT / 2);
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(fgStage, 0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+    if (!isTitle) {
+      const stageLanterns = this.getActiveLanternPositions();
+      for (let i = 0; i < stageLanterns.length; i++) {
+        const l = stageLanterns[i];
+        const pulse = 1 + Math.sin(this.globalTime * 3.8 + i * 1.7) * 0.14;
+        const r = 34 * pulse;
+        ctx.imageSmoothingEnabled = true;
+        const halo = ctx.createRadialGradient(l.x + 0.5, l.y - 1, 1.5, l.x + 0.5, l.y - 1, r);
+        halo.addColorStop(0, `rgba(${atm.lanternHaloRgb}, 0.6)`);
+        halo.addColorStop(0.32, `rgba(${atm.lanternHaloRgb}, 0.24)`);
+        halo.addColorStop(1, `rgba(${atm.lanternHaloRgb}, 0)`);
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(l.x + 0.5, l.y - 1, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (activeTheme === 'abyss') {
+          const sway = Math.round(Math.sin(this.globalTime * 9.4 + i * 2.3) * 2) * 0.5;
+          const tall = Math.round(Math.cos(this.globalTime * 11.2 + i * 1.7) * 2) * 0.5;
+          const fx = l.x;
+          const fy = l.y + 2;
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          // Crisp stepped pixel-art cyan spirit flame
+          ctx.fillStyle = '#0284c7';
+          ctx.fillRect(fx - 2.5, fy - 3, 6, 3);
+          ctx.fillRect(fx - 2 + sway * 0.5, fy - 5.5, 5, 2.5);
+          ctx.fillRect(fx - 1 + sway, fy - 8 - tall, 3, 2.5 + tall);
+          ctx.fillRect(fx + sway, fy - 10 - tall, 1.5, 2);
+
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(fx - 1.5, fy - 3, 4, 2.5);
+          ctx.fillRect(fx - 1 + sway * 0.5, fy - 5.5, 3, 2.5);
+          ctx.fillRect(fx - 0.5 + sway, fy - 7.5 - tall * 0.5, 2, 2);
+
+          ctx.fillStyle = '#e0f2fe';
+          ctx.fillRect(fx - 0.5 + sway * 0.3, fy - 3.5, 2, 2.5);
+          ctx.fillRect(fx + sway * 0.3, fy - 4.5, 1, 1);
+
+          for (let sp = 0; sp < 3; sp++) {
+            const cycle = (this.globalTime * (0.9 + sp * 0.28) + i * 0.4 + sp * 0.33) % 1;
+            const ex = Math.round((l.x + 0.5 + Math.sin(cycle * 7 + sp * 2 + i) * 3.5) * 2) * 0.5;
+            const ey = Math.round((l.y - 6 - cycle * 18) * 2) * 0.5;
+            ctx.globalAlpha = (1 - cycle) * 0.85;
+            ctx.fillStyle = sp === 0 ? '#ffffff' : '#7dd3fc';
+            ctx.fillRect(ex, ey, 1, 1);
+          }
+          ctx.restore();
+        }
+      }
+    } else {
+      const altarPulse = 1 + Math.sin(this.globalTime * 2.6) * 0.16;
+      const altarHalo = ctx.createRadialGradient(240, 226, 1, 240, 226, 22 * altarPulse);
+      altarHalo.addColorStop(0, 'rgba(224, 242, 254, 0.55)');
+      altarHalo.addColorStop(0.45, 'rgba(104, 214, 248, 0.24)');
+      altarHalo.addColorStop(1, 'rgba(104, 214, 248, 0)');
+      ctx.fillStyle = altarHalo;
       ctx.beginPath();
-      ctx.moveTo(cx - 12, 16);
-      ctx.lineTo(cx + 12, 16);
-      ctx.lineTo(cx + 34, 238);
-      ctx.lineTo(cx - 26, 238);
-      ctx.closePath();
+      ctx.arc(240, 226, 22 * altarPulse, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    for (let i = 0; i < LANTERN_POSITIONS.length; i++) {
-      const l = LANTERN_POSITIONS[i];
-      const pulse = 0.13 + Math.sin(this.globalTime * 4 + i * 1.7) * 0.04;
-      ctx.fillStyle = `rgba(${atm.lanternHaloRgb}, ${pulse})`;
-      ctx.beginPath();
-      ctx.arc(l.x + 1, l.y - 1, 22, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    // Shallow Reflective Water Puddles & Expanding Ripple Particles
+    this.renderWaterPuddles(ctx);
+    this.renderWaterRipples(ctx);
 
-    // 3. Layered Ambient Background Particles (depth ash, falling leaves, light wisps & lumafly orbiters)
+    // Drifting Low Cavern Floor Mist
+    this.renderGroundMist(ctx, atm.mistRgb);
+
+    // Foreground Ambient Leaves, Wisps & Lumaflies
     for (const m of this.motes) {
-      const mx = Math.round(m.x);
-      const my = Math.round(m.y);
+      if (m.kind === 'depth_ash') continue;
       const shimmer = Math.sin(m.phase * 1.7);
 
       if (m.kind === 'falling_leaf') {
         const tilt = Math.cos(m.phase * 1.35);
-        ctx.globalAlpha = clamp(m.baseAlpha + shimmer * 0.08, 0.1, 0.6);
+        ctx.globalAlpha = clamp(m.baseAlpha + shimmer * 0.1, 0.14, 0.72);
         ctx.fillStyle = m.color;
-        if (tilt > 0.35) {
-          ctx.fillRect(mx, my, 2, 1);
-          ctx.fillRect(mx + 1, my + 1, 1, 1);
-        } else if (tilt < -0.35) {
-          ctx.fillRect(mx + 1, my, 1, 1);
-          ctx.fillRect(mx, my + 1, 2, 1);
-        } else {
-          ctx.fillRect(mx, my, 1, 2);
-        }
-      } else if (m.kind === 'light_wisp' || m.kind === 'lantern_fly') {
-        const alpha = clamp(m.baseAlpha + shimmer * 0.14, 0.08, 0.72);
-        if (m.size > 1 || m.kind === 'lantern_fly') {
-          ctx.globalAlpha = alpha * 0.28;
-          ctx.fillStyle = m.color;
-          ctx.fillRect(mx - 1, my - 1, m.size + 2, m.size + 2);
-        }
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = m.color;
-        ctx.fillRect(mx, my, m.size, m.size);
+        ctx.beginPath();
+        ctx.ellipse(m.x, m.y, 1.6, 0.85, tilt * 0.9, 0, Math.PI * 2);
+        ctx.fill();
       } else {
-        // depth_ash
-        ctx.globalAlpha = clamp(m.baseAlpha + shimmer * 0.06, 0.08, 0.35);
+        const alpha = clamp(m.baseAlpha + shimmer * 0.18, 0.14, 0.88);
+        const radius = m.size > 1 || m.kind === 'lantern_fly' ? 1.15 : 0.75;
+        ctx.globalAlpha = alpha * 0.34;
         ctx.fillStyle = m.color;
-        ctx.fillRect(mx, my, m.size, m.size);
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, radius * 2.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, radius * 0.78, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
     ctx.globalAlpha = 1;
 
-    // 3.5. Story Mode puzzles, conduits, gate, exit portal, dropped key & campfire
-    if (this.isStoryMode()) {
-      this.renderStoryElements(ctx);
-      if (this.storyCampfirePos) {
-        this.renderCampfire(ctx);
+    if (!isTitle) {
+      // 3.5. Story Mode puzzles, conduits, gate, exit portal, dropped key & campfire
+      if (this.isStoryMode()) {
+        this.renderStoryElements(ctx);
+        if (this.storyCampfirePos) {
+          this.renderCampfire(ctx);
+        }
       }
-    }
 
-    // 3.6. Wave transition portals, soul sweep & spawn flash
-    this.renderWaveTransition(ctx);
+      // 3.6. Wave transition floor portal ring, soul sweep & spawn telegraph portals
+      this.renderWaveTransition(ctx);
 
-    // 4. Enemies & Boss
-    for (const e of this.enemies) {
-      this.renderEnemy(ctx, e, sprites);
-    }
+      // 4. Enemies & Boss (crisp pixel sprites over soft ground shadows)
+      for (const e of this.enemies) {
+        this.renderEnemy(ctx, e, sprites);
+      }
 
-    // 5. Player afterimages & Knight
-    this.renderPlayer(ctx, sprites);
+      // 5. Player afterimages & Painterly Knight
+      this.renderPlayer(ctx, sprites);
 
-    // 6. Nail Slash Arc
-    if (this.player.slashTimer > 0) {
-      this.renderSlashArc(ctx);
+      // 6. Luminous Crescent Nail Slash Arc
+      if (this.player.slashTimer > 0) {
+        this.renderSlashArc(ctx);
+      }
     }
 
     // 7. Projectiles
@@ -4336,46 +6797,195 @@ export class HollowArenaEngine {
         const frame = Math.floor((this.globalTime + proj.id * 0.07) * 16) % 2;
         const sp = frame === 0 ? sprites.spirit_1 : sprites.spirit_2;
         const img = proj.vx >= 0 ? sp.normal : sp.flipped;
+        const pcx = proj.x + proj.w / 2;
+        const pcy = proj.y + proj.h / 2;
 
-        ctx.save();
-        ctx.globalAlpha = 0.28;
-        ctx.fillStyle = '#7dd3fc';
+        const spiritGlow = ctx.createRadialGradient(pcx, pcy, 2, pcx, pcy, 15);
+        spiritGlow.addColorStop(0, 'rgba(224, 242, 254, 0.6)');
+        spiritGlow.addColorStop(0.5, 'rgba(125, 211, 252, 0.28)');
+        spiritGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = spiritGlow;
         ctx.beginPath();
-        ctx.arc(
-          Math.round(proj.x + proj.w / 2),
-          Math.round(proj.y + proj.h / 2),
-          9,
-          0,
-          Math.PI * 2
-        );
+        ctx.arc(pcx, pcy, 15, 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
 
+        ctx.imageSmoothingEnabled = false;
         const drawX = Math.round(proj.x) - (proj.vx >= 0 ? 4 : 0);
         const drawY = Math.round(proj.y) - 1;
         ctx.drawImage(img, drawX, drawY);
+        ctx.imageSmoothingEnabled = true;
       } else if (proj.kind === 'shockwave') {
+        const sx = proj.x + proj.w / 2;
+        const sy = proj.y + proj.h;
+        const waveGlow = ctx.createRadialGradient(sx, sy - proj.h * 0.4, 2, sx, sy - proj.h * 0.4, 15);
+        waveGlow.addColorStop(0, 'rgba(255, 237, 179, 0.65)');
+        waveGlow.addColorStop(0.5, 'rgba(255, 119, 0, 0.3)');
+        waveGlow.addColorStop(1, 'rgba(255, 119, 0, 0)');
+        ctx.fillStyle = waveGlow;
+        ctx.beginPath();
+        ctx.arc(sx, sy - proj.h * 0.4, 15, 0, Math.PI * 2);
+        ctx.fill();
+
+        const dir = proj.vx >= 0 ? 1 : -1;
         ctx.fillStyle = '#ff6d00';
-        ctx.fillRect(Math.round(proj.x), Math.round(proj.y), proj.w, proj.h);
-        ctx.fillStyle = '#ffd166';
-        ctx.fillRect(Math.round(proj.x) + 2, Math.round(proj.y) + 1, proj.w - 4, proj.h - 3);
-      } else {
-        ctx.fillStyle = '#ff6d00';
-        ctx.fillRect(Math.round(proj.x), Math.round(proj.y), proj.w, proj.h);
+        ctx.beginPath();
+        ctx.moveTo(sx - dir * 5, sy);
+        ctx.quadraticCurveTo(sx + dir * 2, sy - proj.h * 1.1, sx + dir * 7, sy);
+        ctx.closePath();
+        ctx.fill();
+
         ctx.fillStyle = '#fff3b0';
-        ctx.fillRect(Math.round(proj.x) + 2, Math.round(proj.y) + 2, 2, 2);
+        ctx.beginPath();
+        ctx.moveTo(sx - dir * 2.5, sy);
+        ctx.quadraticCurveTo(sx + dir * 1.5, sy - proj.h * 0.78, sx + dir * 4.5, sy);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        const ocx = proj.x + proj.w / 2;
+        const ocy = proj.y + proj.h / 2;
+        const orbGlow = ctx.createRadialGradient(ocx, ocy, 1, ocx, ocy, 9);
+        orbGlow.addColorStop(0, 'rgba(255, 243, 176, 0.85)');
+        orbGlow.addColorStop(0.45, 'rgba(255, 123, 0, 0.42)');
+        orbGlow.addColorStop(1, 'rgba(255, 109, 0, 0)');
+        ctx.fillStyle = orbGlow;
+        ctx.beginPath();
+        ctx.arc(ocx, ocy, 9, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ff6d00';
+        ctx.beginPath();
+        ctx.arc(ocx, ocy, proj.w * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff3b0';
+        ctx.beginPath();
+        ctx.arc(ocx - 0.6, ocy - 0.6, proj.w * 0.28, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 
-    // 8. Particles
+    // 8. Painterly Combat Particles (flares, streak sparks, dark angular shards, dust puffs)
     for (const pt of this.particles) {
-      ctx.globalAlpha = clamp(pt.alpha, 0, 1);
-      ctx.fillStyle = pt.color;
-      ctx.fillRect(Math.round(pt.x), Math.round(pt.y), pt.size, pt.size);
+      const a = clamp(pt.alpha, 0, 1);
+      ctx.globalAlpha = a;
+      if (pt.kind === 'flare') {
+        const r = pt.size * (0.65 + (1 - a) * 0.75);
+        const flareGrad = ctx.createRadialGradient(pt.x, pt.y, 0.5, pt.x, pt.y, r);
+        flareGrad.addColorStop(0, '#ffffff');
+        flareGrad.addColorStop(0.38, pt.color);
+        flareGrad.addColorStop(1, 'rgba(251, 146, 60, 0)');
+        ctx.fillStyle = flareGrad;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'spark') {
+        const speedMag = Math.hypot(pt.vx, pt.vy);
+        const ang = speedMag > 8 ? Math.atan2(pt.vy, pt.vx) : (pt.angle ?? 0);
+        const tail = Math.min(11, Math.max(3, pt.size * (1.4 + speedMag / 90)));
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(ang);
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = 1.45;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-tail, 0);
+        ctx.lineTo(1.5, 0);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        ctx.moveTo(-tail * 0.45, 0);
+        ctx.lineTo(1.2, 0);
+        ctx.stroke();
+        ctx.restore();
+      } else if (pt.kind === 'shard') {
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.angle ?? 0);
+        const s = pt.size;
+        ctx.fillStyle = pt.color;
+        ctx.strokeStyle = '#060810';
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.7, -s * 0.45);
+        ctx.lineTo(s * 0.8, -s * 0.25);
+        ctx.lineTo(s * 0.45, s * 0.65);
+        ctx.lineTo(-s * 0.6, s * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (pt.kind === 'dust') {
+        const progress = 1 - a;
+        const r = pt.size * (0.72 + progress * 0.85);
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = a * 0.24;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r * 1.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = a * 0.48;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r * 0.88, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'glint') {
+        const pulse = Math.sin(a * Math.PI);
+        const arm = pt.size * (0.45 + pulse * 0.72);
+        const inner = Math.max(0.65, arm * 0.24);
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.angle ?? 0);
+
+        ctx.globalAlpha = a * 0.34;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, arm * 0.68, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = a;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.moveTo(0, -arm);
+        ctx.lineTo(inner, -inner);
+        ctx.lineTo(arm, 0);
+        ctx.lineTo(inner, inner);
+        ctx.lineTo(0, arm);
+        ctx.lineTo(-inner, inner);
+        ctx.lineTo(-arm, 0);
+        ctx.lineTo(-inner, -inner);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(0.7, arm * 0.22), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(0.75, pt.size * 0.65), 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
+    this.renderDashCollisionSparks(ctx);
+    ctx.restore();
 
-    // 9. Low-HP subtle dark crimson edge vignette
+    // 9. Atmospheric Dark Border Vignette + Low-HP Crimson Pulse (screen-space)
+    const vig = ctx.createRadialGradient(
+      GAME_WIDTH / 2,
+      GAME_HEIGHT / 2,
+      GAME_WIDTH * 0.34,
+      GAME_WIDTH / 2,
+      GAME_HEIGHT / 2,
+      GAME_WIDTH * 0.66
+    );
+    vig.addColorStop(0, 'rgba(5, 7, 13, 0)');
+    vig.addColorStop(1, 'rgba(4, 6, 12, 0.34)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
     if (this.player.hp === 1 && this.phase === 'PLAYING') {
       const pulse = 0.14 + Math.sin(this.globalTime * 7) * 0.06;
       ctx.strokeStyle = `rgba(220, 38, 38, ${pulse})`;
@@ -4392,6 +7002,8 @@ export class HollowArenaEngine {
       const pulse = 0.45 + 0.55 * Math.abs(Math.cos(elapsed * 18));
       const intensity = Math.pow(t, 0.72) * pulse;
 
+      ctx.save();
+      ctx.scale(RENDER_SCALE, RENDER_SCALE);
       const grad = ctx.createRadialGradient(
         GAME_WIDTH / 2,
         GAME_HEIGHT / 2,
@@ -4410,6 +7022,7 @@ export class HollowArenaEngine {
       ctx.strokeStyle = `rgba(248, 113, 113, ${(0.55 * intensity).toFixed(3)})`;
       ctx.lineWidth = 5;
       ctx.strokeRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+      ctx.restore();
     }
   }
 
@@ -4480,59 +7093,60 @@ export class HollowArenaEngine {
 
   private renderPlayer(ctx: CanvasRenderingContext2D, sprites: Record<string, SpriteSet>) {
     const p = this.player;
+    const prevSmoothing = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
 
-    // Dash speed trail & spectral afterimages
-    const dashTrailSprite = sprites.knight_dash_trail ?? sprites.knight_dash;
-    const trailOx = Math.round((dashTrailSprite.w - p.w) / 2);
-    const trailOy = Math.round(dashTrailSprite.h - p.h);
-    for (const a of p.afterimages) {
+    // Dash Metroidvania shadow afterimages (layered dark void silhouettes + soft spectral rim)
+    for (let i = 0; i < p.afterimages.length; i++) {
+      const a = p.afterimages[i];
       const fade = clamp(a.alpha, 0, 1);
-      const streakLen = Math.round(6 + fade * 12);
-      const tailDir = -a.facing;
-      const baseX = Math.round(a.x + (a.facing > 0 ? 1 : p.w - 1));
+      const easeFade = fade * fade;
+      const shadowSp =
+        (a.shadowKey ? sprites[a.shadowKey] : undefined) ?? sprites.knight_dash_trail;
+      const rimSp =
+        (a.trailKey ? sprites[a.trailKey] : undefined) ?? sprites.knight_dash_trail;
+      const footAdj = a.footAdjustY ?? 0;
 
-      // Horizontal motion streaks trailing from the ghost
-      ctx.globalAlpha = fade * 0.45;
-      ctx.fillStyle = fade > 0.55 ? '#e0f2fe' : '#38bdf8';
-      ctx.fillRect(
-        tailDir > 0 ? baseX : baseX - streakLen,
-        Math.round(a.y + 4),
-        streakLen,
-        1
-      );
-      ctx.fillRect(
-        tailDir > 0 ? baseX + 1 : baseX - Math.round(streakLen * 0.75) - 1,
-        Math.round(a.y + 9),
-        Math.round(streakLen * 0.75),
-        1
-      );
-      ctx.fillRect(
-        tailDir > 0 ? baseX + 2 : baseX - Math.round(streakLen * 0.55) - 2,
-        Math.round(a.y + 13),
-        Math.round(streakLen * 0.55),
-        1
-      );
+      if (shadowSp) {
+        const cx = a.x + p.w / 2;
+        const cy = a.y + p.h / 2 + footAdj;
+        const stretchX = 1 + (1 - fade) * 0.14;
+        const squashY = 1 - (1 - fade) * 0.06;
 
-      // Spectral silhouette afterimage aligned with Knight dash pose
-      ctx.globalAlpha = fade * 0.72;
-      const img = a.facing > 0 ? dashTrailSprite.normal : dashTrailSprite.flipped;
-      ctx.drawImage(img, Math.round(a.x - trailOx), Math.round(a.y - trailOy));
-    }
+        // Subtle atmospheric abyss shadow bloom behind the echo
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        const mist = ctx.createRadialGradient(cx, cy, 2, cx, cy, 15);
+        mist.addColorStop(0, `rgba(6, 10, 22, ${(easeFade * 0.38).toFixed(3)})`);
+        mist.addColorStop(0.55, `rgba(56, 189, 248, ${(easeFade * 0.14).toFixed(3)})`);
+        mist.addColorStop(1, 'rgba(6, 10, 22, 0)');
+        ctx.fillStyle = mist;
+        ctx.beginPath();
+        ctx.ellipse(cx - a.facing * 2, cy, 15 * stretchX, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
 
-    // Active high-velocity wind streaks directly behind the dashing Knight
-    if (p.dashTimer > 0) {
-      const tailDir = -p.dashDir;
-      const anchorX = Math.round(p.x + (p.dashDir > 0 ? 0 : p.w));
-      const streaks = [
-        { dy: 3, len: 18, color: '#ffffff', alpha: 0.78 },
-        { dy: 7, len: 24, color: '#bae6fd', alpha: 0.72 },
-        { dy: 11, len: 20, color: '#7dd3fc', alpha: 0.65 },
-        { dy: 14, len: 13, color: '#38bdf8', alpha: 0.55 },
-      ];
-      for (const s of streaks) {
-        ctx.globalAlpha = s.alpha;
-        ctx.fillStyle = s.color;
-        ctx.fillRect(tailDir > 0 ? anchorX : anchorX - s.len, Math.round(p.y + s.dy), s.len, 1);
+        // Trailing spectral cyan silhouette rim offset slightly behind
+        if (rimSp) {
+          const rimImg = a.facing === 1 ? rimSp.normal : rimSp.flipped;
+          const rx = Math.round(cx - a.facing * (1.2 + (1 - fade) * 1.5) - rimSp.w / 2);
+          const ry = Math.round(a.y + p.h - rimSp.h + 1 + footAdj);
+          ctx.save();
+          ctx.globalAlpha = easeFade * 0.34;
+          ctx.drawImage(rimImg, rx, ry, rimSp.w, rimSp.h);
+          ctx.restore();
+        }
+
+        // Crisp dark void-shadow silhouette matching the Knight's exact dash frame
+        const shadowImg = a.facing === 1 ? shadowSp.normal : shadowSp.flipped;
+        const drawW = shadowSp.w * stretchX;
+        const drawH = shadowSp.h * squashY;
+        const tx = Math.round(cx - drawW / 2);
+        const ty = Math.round(a.y + p.h - drawH + 1 + footAdj);
+        ctx.save();
+        ctx.globalAlpha = easeFade * 0.72;
+        ctx.drawImage(shadowImg, tx, ty, drawW, drawH);
+        ctx.restore();
       }
     }
     ctx.globalAlpha = 1;
@@ -4540,58 +7154,49 @@ export class HollowArenaEngine {
     // Focus Soul channeling aura, ground rune, contracting ring & orbiting Soul motes
     if (p.focusTimer > 0) {
       const progress = clamp(p.focusTimer / 0.62, 0, 1);
-      const cx = Math.round(p.x + p.w / 2);
-      const cy = Math.round(p.y + p.h / 2);
-      const footY = Math.round(p.y + p.h);
+      const cx = p.x + p.w / 2;
+      const cy = p.y + p.h / 2;
+      const footY = p.y + p.h;
 
       ctx.save();
-      // Rising vertical Soul mist column around Knight
-      ctx.globalAlpha = 0.12 + progress * 0.22;
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(cx - 8, Math.round(p.y - 6 - progress * 8), 16, Math.round(p.h + 6 + progress * 8));
+      const colGrad = ctx.createLinearGradient(0, p.y - 16, 0, footY);
+      colGrad.addColorStop(0, 'rgba(186, 230, 253, 0)');
+      colGrad.addColorStop(1, `rgba(186, 230, 253, ${(0.18 + progress * 0.25).toFixed(3)})`);
+      ctx.fillStyle = colGrad;
+      ctx.fillRect(cx - 9, p.y - 16, 18, p.h + 16);
 
-      // Ground focus sigil beneath Knight's feet
-      ctx.globalAlpha = 0.35 + progress * 0.5;
+      ctx.globalAlpha = 0.4 + progress * 0.55;
       ctx.strokeStyle = progress > 0.72 ? '#ffffff' : '#7dd3fc';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
       ctx.ellipse(cx, footY, 7 + progress * 9, 2 + progress * 1.4, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Inner pulsing Soul core aura
-      ctx.globalAlpha = 0.16 + progress * 0.24;
-      ctx.fillStyle = '#e0f2fe';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 8 + progress * 5 + Math.sin(this.globalTime * 20) * 1.2, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Contracting gathering halo
       const gatherR = 22 - progress * 13 + Math.sin(this.globalTime * 22) * 0.8;
-      ctx.globalAlpha = 0.3 + progress * 0.6;
+      ctx.globalAlpha = 0.35 + progress * 0.6;
       ctx.strokeStyle = progress > 0.75 ? '#ffffff' : '#bae6fd';
       ctx.lineWidth = 1.3;
       ctx.beginPath();
       ctx.arc(cx, cy, gatherR, 0, Math.PI * 2);
       ctx.stroke();
 
-      // 4 inward-spiraling Soul motes
       const orbitR = 17 - progress * 11;
       for (let m = 0; m < 4; m++) {
         const ang = this.globalTime * (7 + progress * 5) + (m * Math.PI) / 2;
         const mx = Math.round(cx + Math.cos(ang) * orbitR);
         const my = Math.round(cy + Math.sin(ang) * orbitR);
-        ctx.globalAlpha = 0.75 + progress * 0.25;
+        ctx.globalAlpha = 0.8 + progress * 0.2;
         ctx.fillStyle = m % 2 === 0 ? '#ffffff' : '#7dd3fc';
         ctx.fillRect(mx - 1, my - 1, 2, 2);
       }
       ctx.restore();
     }
 
-    // Soul Heal Completion Burst (expanding shockwave + cross flare)
+    // Soul Heal Completion Burst
     if (this.focusBurstTimer > 0) {
       const bt = clamp(1 - this.focusBurstTimer / this.focusBurstDuration, 0, 1);
-      const cx = Math.round(p.x + p.w / 2);
-      const cy = Math.round(p.y + p.h / 2);
+      const cx = p.x + p.w / 2;
+      const cy = p.y + p.h / 2;
       ctx.save();
       ctx.globalAlpha = (1 - bt) * 0.9;
       ctx.strokeStyle = bt < 0.35 ? '#ffffff' : '#7dd3fc';
@@ -4599,22 +7204,14 @@ export class HollowArenaEngine {
       ctx.beginPath();
       ctx.arc(cx, cy, 7 + bt * 22, 0, Math.PI * 2);
       ctx.stroke();
-
-      if (bt < 0.55) {
-        const arm = Math.round(4 + (1 - bt / 0.55) * 9);
-        ctx.globalAlpha = (1 - bt / 0.55) * 0.95;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(cx - arm, cy, arm * 2 + 1, 1);
-        ctx.fillRect(cx, cy - arm, 1, arm * 2 + 1);
-      }
       ctx.restore();
     }
 
-    // Brief Soul recharge pulse rim when Nail strikes replenish Soul
+    // Brief Soul recharge pulse rim
     if (this.soulAbsorbTimer > 0 && p.focusTimer <= 0) {
       const st = clamp(this.soulAbsorbTimer / 0.28, 0, 1);
-      const cx = Math.round(p.x + p.w / 2);
-      const cy = Math.round(p.y + p.h / 2);
+      const cx = p.x + p.w / 2;
+      const cy = p.y + p.h / 2;
       ctx.save();
       ctx.globalAlpha = st * 0.55;
       ctx.strokeStyle = '#bae6fd';
@@ -4625,24 +7222,10 @@ export class HollowArenaEngine {
       ctx.restore();
     }
 
-    // Blink on invulnerability
-    if (p.invulnTimer > 0 && Math.floor(p.invulnTimer * 24) % 2 === 0) {
+    // Keep Knight visible during initial damage recoil (invulnTimer > 0.82), then blink
+    if (p.invulnTimer > 0 && p.invulnTimer <= 0.82 && Math.floor(p.invulnTimer * 24) % 2 === 0) {
+      ctx.imageSmoothingEnabled = prevSmoothing;
       return;
-    }
-
-    // Monarch Wings double-jump ethereal pulse ring beneath feet
-    if (p.doubleJumpTimer > 0.08) {
-      const burstProgress = clamp((0.28 - p.doubleJumpTimer) / 0.2, 0, 1);
-      const rx = 5 + burstProgress * 12;
-      const ry = 1.5 + burstProgress * 2.5;
-      ctx.save();
-      ctx.globalAlpha = (1 - burstProgress) * 0.72;
-      ctx.strokeStyle = burstProgress < 0.4 ? '#ffffff' : '#bae6fd';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.ellipse(Math.round(p.x + p.w / 2), Math.round(p.y + p.h + 1), rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
     }
 
     const inIntro = this.introTimer > 0;
@@ -4663,7 +7246,7 @@ export class HollowArenaEngine {
             ? clamp(1 - (introElapsed - 0.28) / 0.22, 0.1, 1)
             : 1;
       ctx.save();
-      ctx.globalAlpha = portalAlpha * 0.35;
+      ctx.globalAlpha = portalAlpha * 0.45;
       const riftGlow = ctx.createRadialGradient(240, 152, 2, 240, 152, 26 * portalScale);
       riftGlow.addColorStop(0, '#bae6fd');
       riftGlow.addColorStop(1, 'rgba(125, 211, 252, 0)');
@@ -4691,126 +7274,101 @@ export class HollowArenaEngine {
         this.globalTime * 8 + Math.PI * 1.6
       );
       ctx.stroke();
-
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(
-        240,
-        152,
-        11 * portalScale,
-        3.2 * portalScale,
-        0,
-        -this.globalTime * 11,
-        -this.globalTime * 11 + Math.PI * 1.4
-      );
-      ctx.stroke();
-
-      ctx.globalAlpha = portalAlpha * 0.55;
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(239, 152, 2, Math.round(16 * portalScale));
       ctx.restore();
     }
 
-    // Impact shockwave ring on stone floor when Knight touches down
     if (inIntro && introElapsed >= 0.42 && introElapsed < 0.8) {
       const ringProgress = clamp((introElapsed - 0.42) / 0.38, 0, 1);
-      const rx = 6 + ringProgress * 22;
-      const ry = 1.5 + ringProgress * 2.8;
       ctx.save();
       ctx.globalAlpha = (1 - ringProgress) * 0.85;
       ctx.strokeStyle = ringProgress < 0.35 ? '#ffffff' : '#7dd3fc';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.ellipse(240, 238, rx, ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(240, 238, 6 + ringProgress * 22, 1.5 + ringProgress * 2.8, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    let sprite =
-      Math.floor(p.animTime * 2) % 2 === 0 ? sprites.knight_idle : sprites.knight_idle_2;
-    let bodyScaleX = 1;
-    let bodyScaleY = 1;
-    let bodyJitterX = 0;
+    // Select crisp pixel-art sprite key matching all 8 reference animation rows
+    let spriteKey = 'knight_idle';
+    let groundFootAdjustY = 0;
 
-    if (inIntro) {
-      if (introElapsed < 0.22) {
-        sprite =
-          Math.floor(introElapsed * 18) % 2 === 0 ? sprites.knight_wings_2 : sprites.knight_wings_1;
-        bodyScaleX = 1.04;
-        bodyScaleY = 0.96;
-      } else if (introElapsed < 0.42) {
-        sprite = sprites.knight_fall;
-        bodyScaleX = 0.88;
-        bodyScaleY = 1.15;
-      } else if (introElapsed < 0.68) {
-        sprite = sprites.knight_focus_1;
-        const recover = clamp((introElapsed - 0.42) / 0.26, 0, 1);
-        const eased = 1 - Math.pow(1 - recover, 2);
-        bodyScaleX = 1.28 - 0.28 * eased;
-        bodyScaleY = 0.74 + 0.26 * eased;
-      } else if (introElapsed < 0.86) {
-        sprite = sprites.knight_slash;
-        bodyScaleX = 1.06;
-        bodyScaleY = 0.95;
-      } else {
-        sprite = sprites.knight_idle;
-      }
+    if (p.invulnTimer > 0.82) {
+      const dmgElapsed = 1.15 - p.invulnTimer;
+      const dmgIdx = clamp(Math.floor((dmgElapsed / 0.33) * 4), 0, 3);
+      spriteKey = `knight_damage_${dmgIdx + 1}`;
+      groundFootAdjustY = p.onGround ? (dmgIdx === 0 || dmgIdx === 3 ? 3 : 2) : 0;
     } else if (p.dashTimer > 0) {
-      sprite = sprites.knight_dash;
-    } else if (p.focusTimer > 0) {
-      const progress = clamp(p.focusTimer / 0.62, 0, 1);
-      sprite =
-        Math.floor(p.animTime * 14) % 2 === 0 ? sprites.knight_focus_1 : sprites.knight_focus_2;
-      bodyScaleX = 1 + Math.sin(this.globalTime * 24) * 0.03 - progress * 0.04;
-      bodyScaleY = 1 - Math.sin(this.globalTime * 24) * 0.03 + progress * 0.05;
-      if (progress > 0.72) {
-        bodyJitterX = Math.round(Math.sin(this.globalTime * 64));
-      }
+      const dashProg = clamp(1 - p.dashTimer / 0.15, 0, 0.999);
+      const dashIdx = clamp(Math.floor(dashProg * 4), 0, 3);
+      spriteKey = `knight_dash_${dashIdx + 1}`;
+      groundFootAdjustY = p.onGround ? (dashIdx === 0 ? 2 : dashIdx === 3 ? 1 : 3) : 0;
     } else if (p.slashTimer > 0) {
-      const firstHalf = p.slashTimer > 0.075;
+      const slashProg = clamp(1 - p.slashTimer / 0.14, 0, 0.999);
       if (p.slashDir === 'up') {
-        sprite = firstHalf ? sprites.knight_slash_up : sprites.knight_slash_up_2;
+        spriteKey = slashProg < 0.5 ? 'knight_slash_up' : 'knight_slash_up_2';
+        groundFootAdjustY = p.onGround && slashProg < 0.5 ? 3 : 0;
       } else if (p.slashDir === 'down') {
-        sprite = firstHalf ? sprites.knight_slash_down : sprites.knight_slash_down_2;
+        spriteKey = slashProg < 0.55 ? 'knight_slash_down' : 'knight_slash_down_2';
       } else {
-        sprite = firstHalf ? sprites.knight_slash : sprites.knight_slash_2;
+        const atkIdx = clamp(Math.floor(slashProg * 4), 0, 3);
+        spriteKey = `knight_attack_${atkIdx + 1}`;
       }
-    } else if (p.castTimer > 0) {
-      sprite = sprites.knight_cast;
+    } else if (p.focusTimer > 0) {
+      const focusIdx = Math.floor(this.globalTime * 10) % 2;
+      spriteKey = focusIdx === 0 ? 'knight_focus_1' : 'knight_focus_2';
+      groundFootAdjustY = p.onGround ? 1 : 0;
+    } else if (p.castTimer > 0.06) {
+      spriteKey = 'knight_cast';
+      groundFootAdjustY = p.onGround ? 2 : 0;
+    } else if (p.doubleJumpTimer > 0) {
+      const dblProg = clamp(1 - p.doubleJumpTimer / 0.28, 0, 0.999);
+      const dblIdx = clamp(Math.floor(dblProg * 4), 0, 3);
+      spriteKey = `knight_dbl_${dblIdx + 1}`;
     } else if (!p.onGround) {
-      if (p.doubleJumpTimer > 0) {
-        const wingElapsed = 0.28 - p.doubleJumpTimer;
-        if (wingElapsed < 0.09) sprite = sprites.knight_wings_1;
-        else if (wingElapsed < 0.19) sprite = sprites.knight_wings_2;
-        else sprite = sprites.knight_wings_3;
+      if (p.jumpSquashTimer > 0) {
+        spriteKey = 'knight_jump_1';
+      } else if (p.vy < -45) {
+        spriteKey = 'knight_jump_2';
+      } else if (p.vy <= 45) {
+        spriteKey = 'knight_jump_3';
       } else {
-        sprite = p.vy < 25 ? sprites.knight_jump : sprites.knight_fall;
+        spriteKey = 'knight_jump_4';
       }
-    } else if (Math.abs(p.vx) > 20) {
-      const runFrames = [
-        sprites.knight_run_1,
-        sprites.knight_run_2,
-        sprites.knight_run_3,
-        sprites.knight_run_4,
-      ];
-      sprite = runFrames[Math.floor(p.animTime * 12) % 4];
+    } else if (p.landSquashTimer > 0) {
+      spriteKey = 'knight_jump_1';
+    } else if (Math.abs(p.vx) > 104) {
+      const runIdx = Math.floor(p.walkCycle / 1.45) % 4;
+      spriteKey = `knight_run_${runIdx + 1}`;
+    } else if (Math.abs(p.vx) > 8) {
+      const walkIdx = Math.floor(p.walkCycle / 1.45) % 4;
+      spriteKey = `knight_walk_${walkIdx + 1}`;
+    } else {
+      const idleIdx = Math.floor(p.animTime * 3.8) % 4;
+      spriteKey = idleIdx === 0 ? 'knight_idle' : `knight_idle_${idleIdx + 1}`;
     }
 
-    const ox = Math.round((sprite.w - p.w) / 2);
-    const oy = Math.round(sprite.h - p.h);
-    const img = p.facing > 0 ? sprite.normal : sprite.flipped;
-    if (bodyScaleX !== 1 || bodyScaleY !== 1 || bodyJitterX !== 0) {
-      const footX = Math.round(p.x + p.w / 2) + bodyJitterX;
-      const footY = Math.round(p.y + p.h);
+    const sp = sprites[spriteKey] ?? sprites.knight_idle;
+    const focusJitterX =
+      p.focusTimer > 0 && clamp(p.focusTimer / 0.62, 0, 1) > 0.72
+        ? Math.round(Math.sin(this.globalTime * 64))
+        : 0;
+    const centerX = Math.round(p.x + p.w / 2) + focusJitterX;
+    const footY = Math.round(p.y + p.h);
+
+    // Subtle crisp ground contact shadow when grounded
+    if (p.onGround) {
       ctx.save();
-      ctx.translate(footX, footY);
-      ctx.scale(bodyScaleX, bodyScaleY);
-      ctx.drawImage(img, -Math.round(sprite.w / 2), -sprite.h);
+      ctx.fillStyle = 'rgba(4, 6, 12, 0.5)';
+      ctx.fillRect(centerX - 6, footY - 1, 12, 2);
+      ctx.fillRect(centerX - 4, footY - 2, 8, 1);
       ctx.restore();
-    } else {
-      ctx.drawImage(img, Math.round(p.x - ox), Math.round(p.y - oy));
     }
+
+    const img = p.facing === 1 ? sp.normal : sp.flipped;
+    const drawX = Math.round(centerX - sp.w / 2);
+    const drawY = Math.round(footY - sp.h + 1 + groundFootAdjustY);
+    ctx.drawImage(img, drawX, drawY);
 
     // Crisp Nail-draw glint during opening stance
     if (inIntro && introElapsed >= 0.68 && introElapsed < 0.86) {
@@ -4846,6 +7404,8 @@ export class HollowArenaEngine {
       ctx.fillRect(mx - 1, my - 1, 2, 2);
       ctx.restore();
     }
+
+    ctx.imageSmoothingEnabled = prevSmoothing;
 
     // Dynamic Pogo-ready pixel indicator above Knight when positioned over spikes
     if (this.phase !== 'CAMPFIRE') {
@@ -5137,6 +7697,17 @@ export class HollowArenaEngine {
       }
     }
 
+    // Subtle ground contact shadow beneath grounded enemies & bosses
+    if (e.onGround) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(4, 6, 12, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(e.x + e.w / 2, e.y + e.h + 0.3, e.w * 0.48, eIsBoss ? 3.2 : 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.imageSmoothingEnabled = false;
     if (eIsBoss) {
       let scaleX = 1;
       let scaleY = 1;
@@ -5218,7 +7789,9 @@ export class HollowArenaEngine {
           const mx = Math.round(cx + Math.cos(ang) * 11);
           const my = Math.round(cy + Math.sin(ang) * 2.5);
           ctx.fillStyle = m === 0 ? '#ffffff' : '#ffd166';
-          ctx.fillRect(mx - 1, my - 1, 2, 2);
+          ctx.beginPath();
+          ctx.arc(mx, my, 1.3, 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
       }
@@ -5248,6 +7821,7 @@ export class HollowArenaEngine {
     } else {
       ctx.drawImage(img, Math.round(e.x - ox) + jitterX, Math.round(e.y - oy));
     }
+    ctx.imageSmoothingEnabled = true;
 
     // Husk windup glowing eye flare telegraph
     if (e.kind === 'husk' && (e.windupTimer ?? 0) > 0 && e.onGround) {
@@ -5284,71 +7858,52 @@ export class HollowArenaEngine {
   private renderSlashArc(ctx: CanvasRenderingContext2D) {
     const p = this.player;
     const progress = clamp(1 - p.slashTimer / 0.14, 0, 1);
+    const isLongnail = this.runConfig.charm === 'longnail';
+
+    // Horizontal attacks already include the crisp pixel-art crescent inside knight_attack_2..4
+    if (p.slashDir === 'left' || p.slashDir === 'right') {
+      if (!isLongnail || progress < 0.25) return;
+      const dir = p.slashDir === 'right' ? 1 : -1;
+      const cx = Math.round(p.x + p.w / 2);
+      const cy = Math.round(p.y + p.h * 0.45);
+      const ext = 16;
+      const fade = 1 - (progress - 0.25) / 0.75;
+      ctx.save();
+      ctx.globalAlpha = fade * 0.85;
+      for (let i = -8; i <= 8; i++) {
+        const arcOff = Math.round(Math.cos((i / 8) * (Math.PI / 2)) * 3);
+        const px = cx + dir * (ext + arcOff);
+        const py = cy + i;
+        ctx.fillStyle = Math.abs(i) < 4 ? '#ffffff' : '#bae6fd';
+        ctx.fillRect(px, py, 2, 1);
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Crisp pixel-stepped vertical crescent for up-slash & pogo down-slash
     const cx = Math.round(p.x + p.w / 2);
-    const cy = Math.round(p.y + p.h / 2);
+    const cy = Math.round(p.y + p.h * 0.45);
+    const baseR = isLongnail ? 22 : 17;
+    const headAngle = -1.25 + progress * 2.5;
+    const tailAngle = Math.max(-1.45, headAngle - 2.0);
+    const fade = 1 - progress * 0.28;
+    const baseRot = p.slashDir === 'up' ? -Math.PI / 2 : Math.PI / 2;
 
     ctx.save();
-    ctx.translate(cx, cy);
-    if (p.slashDir === 'left') ctx.scale(-1, 1);
-    else if (p.slashDir === 'up') ctx.rotate(-Math.PI / 2);
-    else if (p.slashDir === 'down') ctx.rotate(Math.PI / 2);
-
-    const reach = this.runConfig.charm === 'longnail' ? 5 : 0;
-    const baseR = 16 + reach;
-
-    // Progressive sweeping crescent from top (-1.25 rad) down to bottom (+1.25 rad)
-    const headAngle = -1.25 + progress * 2.55;
-    const tailAngle = Math.max(-1.3, headAngle - (1.75 - progress * 0.45));
-    const fade = 1 - progress * 0.38;
-
-    // Soft cyan ethereal trail behind crescent
-    ctx.globalAlpha = 0.48 * fade;
-    ctx.strokeStyle = '#7dd3fc';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(4, 0, baseR, tailAngle, headAngle);
-    ctx.stroke();
-
-    // Tapered luminous blade crescent
-    const segments = 8;
-    ctx.globalAlpha = 0.92 * fade;
-    ctx.fillStyle = progress < 0.45 ? '#ffffff' : '#dff6ff';
-    ctx.beginPath();
-    for (let i = 0; i <= segments; i++) {
-      const t = i / segments;
-      const a = tailAngle + (headAngle - tailAngle) * t;
-      const thickness = Math.sin(t * Math.PI) * 3.2 + t * 0.9;
-      const rOuter = baseR + 2.2 + thickness * 0.5;
-      const px = 4 + Math.cos(a) * rOuter;
-      const py = Math.sin(a) * rOuter;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    for (let i = segments; i >= 0; i--) {
-      const t = i / segments;
-      const a = tailAngle + (headAngle - tailAngle) * t;
-      const thickness = Math.sin(t * Math.PI) * 3.2 + t * 0.9;
-      const rInner = baseR + 1.5 - thickness * 0.65;
-      const px = 4 + Math.cos(a) * rInner;
-      const py = Math.sin(a) * rInner;
-      ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
-
-    // Bright white leading edge highlight + tip spark
     ctx.globalAlpha = fade;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.arc(4, 0, baseR + 1.5, Math.max(tailAngle, headAngle - 0.85), headAngle);
-    ctx.stroke();
-
-    const tipX = Math.round(4 + Math.cos(headAngle) * (baseR + 1.5));
-    const tipY = Math.round(Math.sin(headAngle) * (baseR + 1.5));
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(tipX - 1, tipY - 1, 2, 2);
-
+    const steps = 22;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const a = baseRot + tailAngle + (headAngle - tailAngle) * t;
+      const taper = Math.sin(t * Math.PI);
+      const thick = Math.max(1, Math.round(taper * 3));
+      const rMid = baseR + (t > 0.55 ? 1 : 0);
+      const px = Math.round(cx + Math.cos(a) * rMid);
+      const py = Math.round(cy + Math.sin(a) * rMid);
+      ctx.fillStyle = t > 0.45 ? '#ffffff' : '#bae6fd';
+      ctx.fillRect(px - Math.floor(thick / 2), py - Math.floor(thick / 2), thick, thick);
+    }
     ctx.restore();
   }
 
