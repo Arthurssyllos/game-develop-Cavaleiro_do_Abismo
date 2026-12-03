@@ -7,8 +7,6 @@
 
 # ⚔️ CAVALEIRO DO ABISMO
 
-### Explore • Lute • Sobreviva
-
 [![GitHub](https://img.shields.io/badge/GitHub-Repositório-181717?style=for-the-badge&logo=github)](https://github.com/Arthurssyllos/game-develop-Cavaleiro_do_Abismo)
 [![TypeScript](https://img.shields.io/badge/TypeScript-98.7%25-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-20232A?style=for-the-badge&logo=react)](https://react.dev/)
@@ -19,10 +17,6 @@
 <a href="https://game-develop-cavaleiro-do-abismo.vercel.app/">
   <img src="https://img.shields.io/badge/🎮%20JOGAR%20ONLINE-Acessar%20o%20jogo-1687e8?style=for-the-badge" alt="Jogar Cavaleiro do Abismo online"/>
 </a>
-
-**Um jogo independente de ação e plataforma em pixel art, inspirado na atmosfera de metroidvanias sombrios.**
-
-[▶ Jogar agora](https://game-develop-cavaleiro-do-abismo.vercel.app/) · [Código-fonte](https://github.com/Arthurssyllos/game-develop-Cavaleiro_do_Abismo)
 
 </div>
 
@@ -224,11 +218,5 @@ Este projeto não é um produto oficial da Team Cherry e não possui vínculo ou
 ---
 
 <div align="center">
-
-**Feito com ⚔️, código e determinação.**
-
-### CAVALEIRO DO ABISMO
-
-[🎮 Jogar online](https://game-develop-cavaleiro-do-abismo.vercel.app/) · [⭐ Ver repositório](https://github.com/Arthurssyllos/game-develop-Cavaleiro_do_Abismo)
 
 </div>
