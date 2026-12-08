@@ -5,7 +5,7 @@
 
 <div align="center">
 
-# ⚔️ CAVALEIRO DO ABISMO
+# CAVALEIRO DO ABISMO
 
 [![GitHub](https://img.shields.io/badge/GitHub-Repositório-181717?style=for-the-badge&logo=github)](https://github.com/Arthurssyllos/game-develop-Cavaleiro_do_Abismo)
 [![TypeScript](https://img.shields.io/badge/TypeScript-98.7%25-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
