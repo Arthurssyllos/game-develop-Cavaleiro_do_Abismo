@@ -1,6 +1,6 @@
 <!--
   README — Cavaleiro do Abismo
-  Atualize os caminhos de screenshots/ quando adicionar novas capturas.
+  As screenshots são exibidas em ordem definida nesta galeria.
 -->
 
 <div align="center">
@@ -86,30 +86,43 @@ O **Bestiário** reúne oito criaturas e chefes. Encontre e derrote os inimigos 
 
 ## 🖼️ Screenshots
 
-As capturas de tela podem ser adicionadas à pasta `screenshots/` na raiz do repositório. Os nomes abaixo preservam a organização da galeria anterior:
+As capturas estão organizadas abaixo em uma sequência fixa. A ordem não depende da ordenação automática dos nomes dos arquivos no GitHub.
 
-> **Observação:** as imagens não estão presentes na versão atual do repositório. Depois de enviar novamente os arquivos para `screenshots/`, os quadros abaixo serão exibidos automaticamente.
+<div align="center">
 
-<details>
-<summary><strong>Ver galeria de imagens</strong></summary>
+### Menu principal
 
-| Menu principal | Gameplay |
-|---|---|
-| `screenshots/menu.png` | `screenshots/gameplay.png` |
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143033.png" alt="Menu principal" width="850"/>
 
-| Combate | Combo |
-|---|---|
-| `screenshots/combate.png` | `screenshots/combo.png` |
+### Gameplay
 
-| Combo quebrado | Dash |
-|---|---|
-| `screenshots/combo-quebrado.png` | `screenshots/dash.png` |
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143101.png" alt="Gameplay" width="850"/>
 
-| Onda purificada | Gameplay extra |
-|---|---|
-| `screenshots/onda-purificada.png` | `screenshots/gameplay-extra.png` |
+### Combate
 
-</details>
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143156.png" alt="Combate" width="850"/>
+
+### Combo
+
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143230.png" alt="Combo" width="850"/>
+
+### Combo quebrado
+
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143300.png" alt="Combo quebrado" width="850"/>
+
+### Dash
+
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143319.png" alt="Dash" width="850"/>
+
+### Onda purificada
+
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143340.png" alt="Onda purificada" width="850"/>
+
+### Gameplay extra
+
+<img src="screenshots/Captura%20de%20tela%202026-12-11%20143354.png" alt="Gameplay extra" width="850"/>
+
+</div>
 
 ## 🕹️ Controles
 
@@ -216,7 +229,3 @@ O código-fonte e o histórico de desenvolvimento estão disponíveis no GitHub:
 Este projeto não é um produto oficial da Team Cherry e não possui vínculo ou afiliação com a empresa. *Hollow Knight* e seus elementos relacionados pertencem aos seus respectivos titulares.
 
 ---
-
-<div align="center">
-
-</div>
